@@ -74,6 +74,7 @@ STOCK_SYMS = {
     "stock_flash_enable_writes": 0x0E690,
     "stock_flash_protect": 0x0E610,
     "stock_l2cap_rx": 0x18F74,
+    "stock_ll_tx_fifo_num": 0x02FF8,
 }
 
 

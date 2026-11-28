@@ -47,6 +47,7 @@ extern void stock_get_imu(int16_t *ax, int16_t *ay, int16_t *az,
 extern void stock_flash_erase_sector(uint32_t addr);
 extern void stock_flash_enable_writes(void);
 extern void stock_flash_protect(void);
+extern uint8_t stock_ll_tx_fifo_num(void);
 extern int  stock_l2cap_rx(uint16_t conn_h, uint8_t *raw);
 extern void stock_set_rumble(uint8_t left, uint8_t right, uint8_t duration);
 #define CALL_GATT_NOTIFY(c, h, p, l)  stock_gatt_notify((c), (h), (p), (l))
@@ -1468,6 +1469,15 @@ int s2_send_input_report(void) {
     if ((s->cccd_pro2[0] & 0x01u) == 0u) {
         return 0;
     }
+#ifndef HOST_TEST
+    /* Pace input reports to 1 fresh report per BLE connection event with zero
+     * stale TX FIFO queuing, and keep stock's report timer at 1 ms so we never
+     * beat against Switch 2's 5 ms connection interval. */
+    *(volatile uint32_t *)0x00845a00u = 1000u;
+    if (stock_ll_tx_fifo_num() != 0u) {
+        return 1;
+    }
+#endif
 
 #ifdef HOST_TEST
     uint32_t btn     = host_get_buttons();
