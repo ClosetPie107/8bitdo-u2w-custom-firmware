@@ -84,6 +84,7 @@ STOCK_SYMS = {
     "stock_usb_vbus_poll": 0x10E14,
     "stock_usb_out": 0x10EA0,
     "stock_usb_ep4_send": 0x10EF8,
+    "stock_aes_ll_encrypt": 0x1B058,
 }
 
 

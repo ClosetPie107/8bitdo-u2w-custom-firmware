@@ -63,6 +63,7 @@ extern void stock_set_rumble(uint8_t left, uint8_t right, uint8_t duration);
  * Compact AES-128-ECB (encrypt only) for Switch 2 pairing confirmation B2
  * ========================================================================= */
 
+#ifdef HOST_TEST
 static const uint8_t aes_sbox[256] = {
     0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
     0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
@@ -141,6 +142,10 @@ static void aes128_ecb_encrypt(const uint8_t key[16], const uint8_t in[16], uint
         out[i] = s[i];
     }
 }
+
+#else
+extern void stock_aes_ll_encrypt(const uint8_t *key, const uint8_t *in, uint8_t *out);
+#endif
 
 /* =========================================================================
  * Simulated Pro Controller 2 SPI flash (command 0x02)
@@ -282,6 +287,21 @@ static const uint8_t *s2_const_payload(uint8_t id, uint8_t *len_out) {
     return kTable[id].ptr;
 }
 
+static void s2_set_pending(
+    uint8_t kind, uint8_t via_vib_cmd, uint8_t cmd, uint8_t transport,
+    uint8_t sub, const uint8_t *data, uint8_t len
+) {
+    s2_state_t *s = S2_STATE;
+    s->pending_rsp_valid = kind;
+    if (via_vib_cmd) s->flags |= S2_FLAG_PENDING_VIB;
+    else s->flags &= (uint8_t)~S2_FLAG_PENDING_VIB;
+    s->pending_cmd = cmd;
+    s->pending_transport = transport;
+    s->pending_sub = sub;
+    s->pending_len = len;
+    for (uint8_t i = 0; i < len; i++) s->pending_data[i] = data[i];
+}
+
 static void s2_flush_pending_response(void);
 
 static void s2_send_response(
@@ -301,16 +321,7 @@ static void s2_send_response(
     }
     int rc = s2_send_response_now(via_vib_cmd, cmd, transport, sub, payload, payload_len);
     if (rc != 0 && payload_len <= sizeof(s->pending_data)) {
-        s->pending_rsp_valid = 1u;
-        if (via_vib_cmd) s->flags |= S2_FLAG_PENDING_VIB;
-        else s->flags &= (uint8_t)~S2_FLAG_PENDING_VIB;
-        s->pending_cmd = cmd;
-        s->pending_transport = transport;
-        s->pending_sub = sub;
-        s->pending_len = payload_len;
-        for (uint8_t i = 0; i < payload_len; i++) {
-            s->pending_data[i] = payload[i];
-        }
+        s2_set_pending(1u, via_vib_cmd, cmd, transport, sub, payload, payload_len);
     }
 }
 
@@ -356,14 +367,7 @@ static void s2_send_const_response(
     uint8_t plen = 0u;
     const uint8_t *payload = s2_const_payload(const_id, &plen);
     if (s2_send_response_now(via_vib_cmd, cmd, transport, sub, payload, plen) != 0) {
-        s->pending_rsp_valid = 3u;
-        if (via_vib_cmd) s->flags |= S2_FLAG_PENDING_VIB;
-        else s->flags &= (uint8_t)~S2_FLAG_PENDING_VIB;
-        s->pending_cmd = cmd;
-        s->pending_transport = transport;
-        s->pending_sub = sub;
-        s->pending_len = 1u;
-        s->pending_data[0] = const_id;
+        s2_set_pending(3u, via_vib_cmd, cmd, transport, sub, qdata, 1u);
     }
 }
 
@@ -420,17 +424,10 @@ static void s2_flush_pending_response(void) {
     }
     if (rc == 0) {
         if (s->pending_q.valid != 0u) {
-            /* Promote second FIFO entry into slot 0. */
-            s->pending_rsp_valid = s->pending_q.valid;
-            if (s->pending_q.via_vib) s->flags |= S2_FLAG_PENDING_VIB;
-            else s->flags &= (uint8_t)~S2_FLAG_PENDING_VIB;
-            s->pending_cmd = s->pending_q.cmd;
-            s->pending_transport = s->pending_q.transport;
-            s->pending_sub = s->pending_q.sub;
-            s->pending_len = (s->pending_q.valid == 2u) ? 5u : 1u;
-            for (int i = 0; i < 5; i++) {
-                s->pending_data[i] = s->pending_q.data[i];
-            }
+            /* Promote second FIFO entry into slot 0 (1 byte for const, 5 bytes for flash read). */
+            s2_set_pending(s->pending_q.valid, s->pending_q.via_vib, s->pending_q.cmd,
+                           s->pending_q.transport, s->pending_q.sub, s->pending_q.data,
+                           s->pending_q.valid == 2u ? 5u : 1u);
             s->pending_q.valid = 0u;
         } else {
             s->pending_rsp_valid = 0u;
@@ -508,15 +505,24 @@ static void s2_handle_pairing(
             s->pairing_stage = 0u;
             return;
         }
+        uint8_t reply[17];
+        reply[0] = 0x01u;
+#ifdef HOST_TEST
         uint8_t key_rev[16];
         uint8_t blk_rev[16];
-        uint8_t reply[17];
         for (int i = 0; i < 16; i++) {
             key_rev[i] = s->scratch.pair.pending_ltk[15 - i];
             blk_rev[i] = payload[1 + (15 - i)];
         }
-        reply[0] = 0x01u;
         aes128_ecb_encrypt(key_rev, blk_rev, &reply[1]);
+#else
+        /* Stock aes_ll_encryption is BLE e() with LSB-first operands:
+         * out = rev(AES(rev(key), rev(in))). It stores result words, so
+         * use an aligned buffer and undo the final reversal here. */
+        uint32_t e_le[4];
+        stock_aes_ll_encrypt(s->scratch.pair.pending_ltk, &payload[1], (uint8_t *)e_le);
+        for (int i = 0; i < 16; i++) reply[1 + i] = ((const uint8_t *)e_le)[15 - i];
+#endif
         s->pairing_stage = 3u;
         s2_send_response(via_vib_cmd, 0x15u, transport, 0x02u, reply, 17u);
     } else if (sub == 0x03u) { /* FINALISE */
@@ -671,14 +677,7 @@ void s2_handle_command_bytes(uint8_t via_vib_cmd, const uint8_t *data, uint16_t 
         }
         if (s2_send_flash_read_now(via_vib_cmd, transport, sub, rlen, addr) != 0) {
             /* Queue compact flash-read descriptor for retry. */
-            s->pending_rsp_valid = 2u;
-            if (via_vib_cmd) s->flags |= S2_FLAG_PENDING_VIB;
-            else s->flags &= (uint8_t)~S2_FLAG_PENDING_VIB;
-            s->pending_cmd = 0x02u;
-            s->pending_transport = transport;
-            s->pending_sub = sub;
-            s->pending_len = 5u;
-            for (int i = 0; i < 5; i++) s->pending_data[i] = qdata[i];
+            s2_set_pending(2u, via_vib_cmd, 0x02u, transport, sub, qdata, 5u);
         }
     } else if (cmd == 0x07u) {
         s2_send_const_response(via_vib_cmd, cmd, transport, sub, S2_CONST_Z1);
