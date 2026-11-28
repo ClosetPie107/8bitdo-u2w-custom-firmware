@@ -1261,10 +1261,11 @@ void s2_service_ble(uint16_t tick, uint8_t connected, uint8_t encrypted, uint8_t
     }
     if ((s->flags & S2_FLAG_ADV_PENDING) && !connected) s2_set_advertising(pairing);
 
-    /* The console finalizes pairing after checking our LTK challenge response.
-     * Commit after the finalize reply enters the BLE TX queue. The console
-     * can start link-layer encryption later. */
-    if (connected && (s->have_ltk & S2_BOND_READY) && (s->flags & S2_FLAG_BOND_ATTEMPTED) == 0u) {
+    /* Defer flash bond commit until Switch 2 finishes registration (enabled_features != 0)
+     * and no response is pending, so the blocking 4 KiB SPI sector erase cannot drop BLE
+     * connection events mid-pairing. */
+    if (connected && (s->have_ltk & S2_BOND_READY) && (s->flags & S2_FLAG_BOND_ATTEMPTED) == 0u &&
+        s->enabled_features != 0u && s->pending_rsp_valid == 0u) {
 #ifdef S2_BOND_DIAGNOSTICS
         s->bond_diagnostics |= 0x10u;  /* Save started. */
 #endif
@@ -1275,6 +1276,10 @@ void s2_service_ble(uint16_t tick, uint8_t connected, uint8_t encrypted, uint8_t
 
 void s2_on_ble_disconnect(uint16_t tick, uint8_t pairing) {
     s2_state_t *s = S2_STATE;
+    if ((s->have_ltk & S2_BOND_READY) && (s->flags & S2_FLAG_BOND_ATTEMPTED) == 0u) {
+        s->flags |= S2_FLAG_BOND_ATTEMPTED;
+        s2_bond_save();
+    }
 #ifndef HOST_TEST
     s2_phy_reset_1m();
 #endif

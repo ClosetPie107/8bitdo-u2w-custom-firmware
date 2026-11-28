@@ -498,6 +498,10 @@ int main(void) {
     /* A partially written replacement leaves the previous bond readable. */
     g_s2_test_state.host_addr[0] ^= 1u;
     g_s2_test_state.have_ltk |= S2_BOND_DIRTY | S2_BOND_READY;
+    /* Deferred commit: must not erase/write flash before features are enabled. */
+    s2_service_ble(0u, 1u, 1u, 0u);
+    assert(mock_flash_writes == 1);
+    g_s2_test_state.enabled_features = 0x04u;
     mock_interrupt_write = 1;
     s2_service_ble(1u, 1u, 1u, 0u);
     assert(g_s2_test_state.have_ltk & S2_BOND_DIRTY);
@@ -512,6 +516,7 @@ int main(void) {
     const uint8_t new_host_first_byte = g_s2_test_state.host_addr[0] ^ 1u;
     g_s2_test_state.host_addr[0] = new_host_first_byte;
     g_s2_test_state.have_ltk |= S2_BOND_DIRTY | S2_BOND_READY;
+    g_s2_test_state.enabled_features = 0x04u;
     s2_service_ble(3u, 1u, 1u, 0u);
     assert(g_s2_test_state.have_ltk == S2_BOND_VALID);
     assert(mock_flash_erases == 1 && mock_flash_writes == 3);
@@ -522,6 +527,7 @@ int main(void) {
     /* A duplicate commit leaves flash untouched. */
     s2_on_ble_connect();
     g_s2_test_state.have_ltk |= S2_BOND_DIRTY | S2_BOND_READY;
+    g_s2_test_state.enabled_features = 0x04u;
     s2_service_ble(4u, 1u, 1u, 0u);
     assert(g_s2_test_state.have_ltk == S2_BOND_VALID);
     assert(mock_flash_erases == 1 && mock_flash_writes == 3);
@@ -537,6 +543,7 @@ int main(void) {
     /* Saving a new bond preserves existing mode flags. */
     g_s2_test_state.host_addr[0] ^= 2u;
     g_s2_test_state.have_ltk |= S2_BOND_DIRTY | S2_BOND_READY;
+    g_s2_test_state.enabled_features = 0x04u;
     s2_service_ble(5u, 1u, 1u, 0u);
     assert(s2_cfg_load() == cfg_flags);
 
@@ -654,6 +661,7 @@ int main(void) {
         memset(g_s2_test_state.ltk, 0xaa, 16u);
         memset(g_s2_test_state.host_addr, 0xa1, 6u);
         g_s2_test_state.have_ltk = S2_BOND_VALID | S2_BOND_DIRTY | S2_BOND_READY;
+        g_s2_test_state.enabled_features = 0x04u;
         s2_service_ble(10u, 1u, 1u, 0u);
         assert(g_s2_test_state.have_ltk == S2_BOND_VALID);
 
@@ -670,6 +678,7 @@ int main(void) {
         memset(g_s2_test_state.ltk, 0xbb, 16u);
         memset(g_s2_test_state.host_addr, 0xb2, 6u);
         g_s2_test_state.have_ltk = S2_BOND_VALID | S2_BOND_DIRTY | S2_BOND_READY;
+        g_s2_test_state.enabled_features = 0x04u;
         s2_service_ble(20u, 1u, 1u, 0u);
         assert(g_s2_test_state.have_ltk == S2_BOND_VALID);
 
