@@ -93,6 +93,13 @@ extern void stock_start_pairing(void);
 extern int  stock_input_report(void);
 extern void stock_ble_app_loop(void);
 extern void stock_24g_init(void);
+extern void stock_usb_init(void);
+extern void stock_usb_poll(void);
+extern int  stock_usb_vbus_poll(int update);
+extern void stock_usb_out(const uint8_t *buf, uint32_t len);
+extern int  stock_usb_ep4_send(const uint8_t *buf, uint32_t len, uint8_t report_id);
+extern void stock_set_rumble(uint8_t left, uint8_t right, uint8_t duration);
+extern int  elite_notify_hook(uint32_t conn, uint32_t handle, const uint8_t *value, int len);
 #ifdef S2_BOND_DIAGNOSTICS
 extern uint8_t stock_profile_led_slot(void);
 extern uint8_t stock_is_non_ble(void);
@@ -237,8 +244,17 @@ void s2_bt_mac_init_hook(uint8_t mac[6], uint8_t len) {
     (void)len;
     static const uint8_t kDpadCols[4] = { 1u, 3u, 2u, 4u }; /* Up, Down, Left, Right */
     static const uint8_t kFaceCols[3] = { 2u, 4u, 1u };     /* Y=S2(0), B=Stock(1), X=Elite(2) */
-    uint8_t dpad = s2_scan_cols(kDpadCols, 4u, 0x01u);
-    uint8_t face = s2_scan_cols(kFaceCols, 3u, 0x02u);
+    uint8_t dpad = 0xffu;
+    uint8_t face = 0xffu;
+#ifndef S2_BOND_DIAGNOSTICS
+    /* Ignore face/D-pad holds when booting on USB VBUS (e.g. Hold B + USB for wired D-Input)
+     * so wired boot triggers never alter saved BLE mode or erase Bluetooth bonds. */
+    if ((*(volatile uint8_t *)0x00800598u & 0x02u) == 0u)
+#endif
+    {
+        dpad = s2_scan_cols(kDpadCols, 4u, 0x01u);
+        face = s2_scan_cols(kFaceCols, 3u, 0x02u);
+    }
 
     s2_bt_boot_t prev, boot;
     s2_cfg_load_bt(&prev);
@@ -249,10 +265,23 @@ void s2_bt_mac_init_hook(uint8_t mac[6], uint8_t len) {
     }
     if (!s2_cfg_save_bt(&boot, (REG_PAIR_MODE == 1u) || mode_changed)) {
         boot = prev;
+#ifdef SW1_MODE
+    } else if (mode_changed) {
+        s2_erase_smp_slot(kSmpSlotAddr[boot.slot]);
+    }
+#else
     } else if (mode_changed && boot.mode != S2_SLOT_MODE_S2) {
         s2_erase_smp_slot(kSmpSlotAddr[boot.slot]);
     }
+#endif
     s2_derive_slot_mac(mac, boot.slot, boot.mac_gen);
+#ifdef SW1_MODE
+    /* Distinct BLE address bit for Switch 1 HOGP slots so reflashing between
+     * switch1 and switch2 never reuses stale GATT caches, while Stock/Elite keep theirs. */
+    if (boot.mode == S2_SLOT_MODE_S2) {
+        mac[1] ^= 0x08u;
+    }
+#endif
     S2_STOCK_BT = boot.mode == S2_SLOT_MODE_ELITE ? (uint8_t)(S2_BT_ELITE_LATCH + boot.slot)
                 : (boot.mode == S2_SLOT_MODE_STOCK ? (uint8_t)(1u + boot.slot) : 0u);
 }
@@ -266,7 +295,14 @@ void ble_init_hook(void) {
     for (unsigned i = 0; i < S2_STATE_BYTES; i++) {
         p[i] = 0u;
     }
+#ifdef SW1_MODE
+    S2_STATE->input_mode = 0x3fu;
+    S2_STATE->vib_enabled = 1u;
+    S2_STATE->proto_mode = 0x01u;
+    S2_STATE->last_bat_pct = 0xffu;
+#else
     s2_bond_load();
+#endif
     REG_CSA2_EN = 1u;
     REG_LL_FEAT_LO |= LL_FEAT_CSA2_BIT | LL_FEAT_2M_PHY | LL_FEAT_CONN_PRM;
     REG_CSA2_CB = (uint32_t)&csa2_select_channel;
@@ -285,13 +321,30 @@ void s2_gatt_init_hook(void) {
         stock_gatt_init();
         return;
     }
+#ifdef SW1_MODE
+    stock_att_set_table(sw1_gatt_table);
+    REG_ATT_RX_MTU = 158u;
+#else
     stock_att_set_table(s2_gatt_table);
     REG_ATT_RX_MTU = 512u;       /* Switch 2 requires ATT_EXCHANGE_MTU_RSP == 512 (effective MTU clamped to 158 in l2cap_rx_tap) */
+#endif
     REG_ATT_DISC_HOLD = 0u;      /* Disable 300 ms post-discovery notify hold-off */
 }
 
 /* Hooked at 0xd5aa (replaces `tjl 0x19fc8`) */
 int s2_smp_init_hook(void) {
+#ifdef SW1_MODE
+    if (S2_STOCK_BT) {
+        REG_SMP_FLASH_ADDR = kSmpSlotAddr[(S2_STOCK_BT - 1u) & 3u];
+        return stock_smp_init();
+    }
+    s2_bt_boot_t boot;
+    s2_cfg_load_bt(&boot);
+    REG_SMP_FLASH_ADDR = kSmpSlotAddr[boot.slot & 3u];
+    int r = stock_smp_init();
+    *(volatile uint32_t *)0x00844a30u = (uint32_t)&s2_l2cap_rx_tap;
+    return r;
+#else
     if (S2_STOCK_BT) {
         REG_SMP_FLASH_ADDR = kSmpSlotAddr[(S2_STOCK_BT - 1u) & 3u];
     }
@@ -303,6 +356,7 @@ int s2_smp_init_hook(void) {
     /* Bound Telink's negotiated ATT MTU after processing the request. */
     *(volatile uint32_t *)0x00844a30u = (uint32_t)&s2_l2cap_rx_tap;
     return r;
+#endif
 }
 
 /* Hooked at 0xd5b2 (replaces `tjl 0x158b4`) */
@@ -315,7 +369,11 @@ void s2_adv_data_hook(const uint8_t *orig_p, uint8_t orig_len) {
         stock_ll_set_adv_data(orig_p, orig_len);
         return;
     }
+#ifdef SW1_MODE
+    stock_ll_set_adv_data(sw1_adv_data, sizeof(sw1_adv_data));
+#else
     s2_startup_advertising((uint16_t)(REG_SYSTEM_TICK >> 16), REG_PAIR_MODE == 1u);
+#endif
 }
 
 /* Hooked at 0xd5ba (replaces `tjl 0x15938`) */
@@ -328,52 +386,87 @@ void s2_scan_rsp_hook(const uint8_t *orig_p, uint8_t orig_len) {
         stock_ll_set_scan_rsp(orig_p, orig_len);
         return;
     }
+#ifdef SW1_MODE
+    stock_ll_set_scan_rsp(sw1_scan_rsp, sizeof(sw1_scan_rsp));
+#else
     stock_ll_set_scan_rsp(s2_scan_rsp, 16u);
+#endif
 }
 
 /* Hooked at 0xd5be (replaces `tjl 0x1a018`): return 0 -> always use ADV_IND */
 int s2_bond_count_hook(void) {
+#ifdef SW1_MODE
+    return stock_bond_count();
+#else
     return S2_STOCK_BT ? stock_bond_count() : 0;
+#endif
 }
 
 /* Hooked at 0xd48a (replaces `tjl 0x187f0` in connect cb) */
 int s2_connect_mtu_hook(uint16_t conn_h, uint16_t mtu) {
     if (S2_STOCK_BT) return stock_gatt_exchange_mtu(conn_h, mtu);
+#ifdef SW1_MODE
+    sw1_on_ble_connect();
+    return stock_gatt_exchange_mtu(conn_h, 158u);
+#else
     s2_on_ble_connect();
     /* Let Switch 2 initiate ATT_EXCHANGE_MTU_REQ */
     return 0;
+#endif
 }
 
 /* Hooked at 0xd4ea (replaces `tjl 0x10e94` in disconnect cb) */
 int s2_disconnect_hook(void) {
     if (!S2_STOCK_BT) {
+#ifdef SW1_MODE
+        sw1_on_ble_disconnect();
+#else
         s2_on_ble_disconnect((uint16_t)(REG_SYSTEM_TICK >> 16), REG_PAIR_MODE == 1u);
+#endif
     }
     return stock_disconn_check();
 }
 
 /* Hooked at 0xd496 (connection parameter update). */
 int s2_conn_param_hook(uint16_t min, uint16_t max, uint16_t latency, uint16_t timeout) {
+#ifdef SW1_MODE
+    return stock_conn_param_update(min, max, latency, timeout);
+#else
     return S2_STOCK_BT ? stock_conn_param_update(min, max, latency, timeout) : 0;
+#endif
 }
 
 void s2_batt_notify_hook(void) {
     if (S2_STOCK_BT) stock_batt_notify();
+#ifdef SW1_MODE
+    else sw1_notify_battery();
+#endif
 }
 
 int s2_input_report_hook(void) {
+#ifdef SW1_MODE
+    return S2_STOCK_BT ? stock_input_report() : sw1_send_input_report();
+#else
     return S2_STOCK_BT ? stock_input_report() : s2_send_input_report();
+#endif
 }
 
 /* Stock pairing can start while already advertising, without redoing BLE init. */
 void s2_start_pairing_hook(void) {
+#ifndef SW1_MODE
     if (!S2_STOCK_BT) s2_pairing_advertising((uint16_t)(REG_SYSTEM_TICK >> 16));
+#endif
     stock_start_pairing();
 }
 
 /* Called after the Telink BLE stack has run for this iteration. */
 void s2_ble_app_loop_hook(void) {
     stock_ble_app_loop();
+#ifdef SW1_MODE
+    if (!S2_STOCK_BT && S2_STATE->q_count > 0u) {
+        sw1_flush_pending_replies();
+    }
+#else
     if (S2_STOCK_BT) return;
     uint8_t connected = (REG_LL_STATE & 2u) || REG_APP_CONNECTED;
 #ifndef S2_BOND_DIAGNOSTICS
@@ -388,6 +481,7 @@ void s2_ble_app_loop_hook(void) {
 #ifdef S2_BOND_DIAGNOSTICS
     if (connected) s2_save_bond_diagnostics();
 #endif
+#endif
 }
 
 /* Hooked at 0xd9ec (replaces `tjl 0xff94` for 2.4G / USB startup). */
@@ -395,7 +489,12 @@ void s2_24g_init_hook(void) {
     stock_24g_init();
     /* Home + B = DInput (1), Home + X = XInput (0), Home + Y = Switch (2), Home = last used. */
     static const uint8_t k24gCols[3] = { 4u, 1u, 2u }; /* B > X > Y precedence */
+#ifndef S2_BOND_DIAGNOSTICS
+    uint8_t sel = (*(volatile uint8_t *)0x00800598u & 0x02u) == 0u
+                ? s2_scan_cols(k24gCols, 3u, 0x02u) : 0xffu;
+#else
     uint8_t sel = s2_scan_cols(k24gCols, 3u, 0x02u);
+#endif
     uint8_t cfg = s2_cfg_load();
     uint8_t mode = sel < 3u ? (uint8_t)(sel ^ (sel < 2u))
                             : (uint8_t)((cfg & S2_CFG_24G_MASK) >> S2_CFG_24G_SHIFT);
@@ -407,6 +506,82 @@ void s2_24g_init_hook(void) {
     }
     REG_24G_MODE = mode;
 }
+
+#ifndef S2_BOND_DIAGNOSTICS
+/* Wired USB D-Input (2dc8:6012) hooks.
+ * Hold B while plugging in USB (cold boot or hot-plug) to enumerate as 34-byte
+ * D-Input + 6-axis gyro + rumble; latch clears automatically on USB detach. */
+#define REG_USB_VBUS (*(volatile uint8_t *)0x00800598u)
+#define USB_REGS     ((volatile uint8_t *)0x00846518u)
+/* USB_REGS[1] = 0x846519 (state), USB_REGS[3] = 0x84651b (dinput), USB_REGS[12] = 0x846524 (active) */
+
+static void s2_usb_check_vbus(void) {
+    if (!(REG_USB_VBUS & 0x02u)) {
+        USB_REGS[3] = 0u;
+    } else if (!USB_REGS[1] && !USB_REGS[3]) {
+        USB_REGS[3] = s2_sample_matrix(4u, 0x02u);
+    }
+}
+
+/* Hooked at 0xd94a (replaces `tjl 0x11260`). */
+void s2_usb_init_hook(void) {
+    s2_usb_check_vbus();
+    stock_usb_init();
+}
+
+/* Hooked at 0xd9c2 (replaces `tjl 0x10e14`): sample B on raw VBUS attach before
+ * host GET_DESCRIPTOR arrives, and clear the D-Input latch immediately on detach. */
+int s2_usb_vbus_hook(int update) {
+    s2_usb_check_vbus();
+    return stock_usb_vbus_poll(update);
+}
+
+/* Hooked at 0xd9a8 (replaces `tjl 0x112c0`). */
+void s2_usb_poll_hook(void) {
+    if (!USB_REGS[3]) {
+        stock_usb_poll();
+    } else if (USB_REGS[1] == 2u) {
+        stock_input_report();
+    }
+}
+
+/* Hooked at 0xe460 (replaces `tjl 0x188d0` at end of stock_input_report). */
+int s2_dinput_notify_hook(uint32_t conn, uint32_t handle, const uint8_t *value, int len) {
+    if (USB_REGS[3] && USB_REGS[12]) {
+        return stock_usb_ep4_send(value, 33u, 1u);
+    }
+    return elite_notify_hook(conn, handle, value, len);
+}
+
+/* Hooked at 0x13b0e (replaces `tjl 0x10ea0`). */
+void s2_usb_out_hook(const uint8_t *buf, uint32_t len) {
+    stock_usb_out(buf, len);
+    if (USB_REGS[3] && len >= 3u && buf[0] == 5u) {
+        stock_set_rumble(buf[1], buf[2], 0u);
+    }
+}
+
+/* 145-byte wired D-Input HID report descriptor placed in-place at 0x1bc8c (0 bytes of .cave):
+ * matches stock BLE 2dc8:6012 Report ID 0x01 (33B + ID = 34B with gyro & paddles) and
+ * Report ID 0x05 (4B rumble), plus vendor Report IDs 0x02/0x81 (63B IN/OUT). */
+__attribute__((section(".wired_dinput_desc"), used, aligned(1)))
+const uint8_t wired_dinput_desc[145] = {
+    0x05,0x01, 0x09,0x05, 0xa1,0x01,
+    0x85,0x01,
+    0x05,0x01, 0x15,0x00, 0x25,0x07, 0x46,0x3b,0x01, 0x95,0x01, 0x75,0x04, 0x65,0x14, 0x09,0x39, 0x81,0x42,
+    0x75,0x01, 0x95,0x04, 0x81,0x01,
+    0x15,0x00, 0x26,0xff,0x00, 0x09,0x30, 0x09,0x31, 0x09,0x32, 0x09,0x35, 0x95,0x04, 0x75,0x08, 0x81,0x02,
+    0x05,0x02, 0x15,0x00, 0x26,0xff,0x00, 0x09,0xc4, 0x09,0xc5, 0x95,0x02, 0x75,0x08, 0x81,0x02,
+    0x05,0x09, 0x19,0x01, 0x29,0x18, 0x15,0x00, 0x25,0x01, 0x75,0x01, 0x95,0x18, 0x81,0x02,
+    0x06,0x00,0xff, 0x09,0x20, 0x75,0x08, 0x95,0x17, 0x81,0x02,
+    0x05,0x0f, 0x09,0x70, 0x85,0x05, 0x15,0x00, 0x25,0x64, 0x75,0x08, 0x95,0x04, 0x91,0x02,
+    0x06,0x00,0xff, 0x15,0x00, 0x26,0xff,0x00,
+    0x85,0x02, 0x09,0x02, 0x75,0x08, 0x95,0x3f, 0x81,0x03,
+    0x85,0x81, 0x09,0x03, 0x75,0x08, 0x95,0x3f, 0x91,0x83,
+    0xa4,0xb4, 0xa4,0xb4,
+    0xc0,
+};
+#endif /* !S2_BOND_DIAGNOSTICS */
 
 #ifdef S2_BOND_DIAGNOSTICS
 /* This return value goes only to the peer's LED display field, not the profile logic. */

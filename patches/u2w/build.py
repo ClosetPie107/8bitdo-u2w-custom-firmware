@@ -29,7 +29,11 @@ RELOCATED_SECTIONS = {".hook_profile_leds": 0x07D4, ".elite_stack_top": 0x00D4}
 
 ELITE_HOOK_STOCK = {
     ".elite_stack_top": "00 80 84 00",
+    ".hook_usb_init": "03 90 89 9c",
+    ".hook_usb_poll": "03 90 8a 9c",
+    ".hook_usb_vbus": "03 90 27 9a",
     ".hook_elite_notify": "0a 90 36 9a",
+    ".hook_usb_out": "fd 97 c7 99",
     ".elite_name_ptr": "68 b4 01 00",
     ".elite_pnp_ptr": "4c b5 01 00",
     ".elite_rumble_ptr": "35 d5 00 00",
@@ -75,6 +79,11 @@ STOCK_SYMS = {
     "stock_flash_protect": 0x0E610,
     "stock_l2cap_rx": 0x18F74,
     "stock_ll_tx_fifo_num": 0x02FF8,
+    "stock_usb_init": 0x11260,
+    "stock_usb_poll": 0x112C0,
+    "stock_usb_vbus_poll": 0x10E14,
+    "stock_usb_out": 0x10EA0,
+    "stock_usb_ep4_send": 0x10EF8,
 }
 
 
@@ -112,6 +121,12 @@ def main() -> int:
         required=True,
         help="path to stock U2W v1.10 .dat or raw 0x23800 app backup",
     )
+    parser.add_argument(
+        "--variant",
+        choices=("switch2", "switch1"),
+        default="switch2",
+        help="BLE console mode variant to build (default: switch2; switch1 builds Switch 1 Pro BLE HOGP for macOS/PC/Linux)",
+    )
     parser.add_argument("--bond-diagnostics", action="store_true")
     parser.add_argument(
         "--export-patch",
@@ -119,10 +134,19 @@ def main() -> int:
         help="write a redistribution-safe JSON patch (original TC32 bytes only)",
     )
     args = parser.parse_args()
-    build = BUILD / "bond-diagnostics" if args.bond_diagnostics else BUILD
-    defines = ["-DS2_BOND_DIAGNOSTICS"] if args.bond_diagnostics else []
+    if args.variant == "switch1" and args.bond_diagnostics:
+        parser.error("--bond-diagnostics is only supported with --variant switch2")
+    build = (
+        BUILD / "switch1"
+        if args.variant == "switch1"
+        else (BUILD / "bond-diagnostics" if args.bond_diagnostics else BUILD)
+    )
+    defines = ["-DSW1_MODE"] if args.variant == "switch1" else (["-DS2_BOND_DIAGNOSTICS"] if args.bond_diagnostics else [])
+    wired_dinput_secs = {
+        ".hook_usb_init", ".hook_usb_poll", ".hook_usb_vbus", ".hook_usb_out", ".wired_dinput_desc",
+    }
     sections = (
-        PATCH_SECTIONS
+        [s for s in PATCH_SECTIONS if s[0] not in wired_dinput_secs]
         if args.bond_diagnostics
         else [s for s in PATCH_SECTIONS if s[0] != ".hook_profile_leds"]
     )
@@ -135,8 +159,13 @@ def main() -> int:
     objdump = str(tc32_bin / "tc32-elf-objdump")
     readelf = str(tc32_bin / "tc32-elf-readelf")
 
+    sources = (
+        ("csa2.c", "sw1_gatt.c", "sw1_proto.c", "elite.c")
+        if args.variant == "switch1"
+        else ("csa2.c", "s2_gatt.c", "s2_proto.c", "elite.c")
+    )
     objs: list[str] = []
-    for src in ("csa2.c", "s2_gatt.c", "s2_proto.c", "elite.c"):
+    for src in sources:
         obj = build / (Path(src).stem + ".o")
         run([
             gcc, "-std=gnu99", "-Os", "-Wall", "-Werror", "-ffreestanding", "-fno-builtin",
@@ -202,7 +231,7 @@ def main() -> int:
         print(f"patched {sec:20s} @ flash {flash_addr:#07x} ({len(blob):4d} bytes)")
 
     patched = validate_and_fix_image(buf, stock, fix_sums=True)
-    out_path = build / "u2w-1.10-switch2-ble.image.bin"
+    out_path = build / f"u2w-1.10-{args.variant}-ble.image.bin"
     out_path.write_bytes(patched)
 
     if args.export_patch:

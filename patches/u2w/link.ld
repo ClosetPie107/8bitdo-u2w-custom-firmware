@@ -65,6 +65,14 @@ SECTIONS
     . = 0x0000d74c;
     .hook_ble_app_loop : { *(.hook_ble_app_loop) }
 
+    /* USB init, polling & VBUS hooks (0xd94a, 0xd9a8, 0xd9c2) and USB OUT hook (0x13b0e). */
+    . = 0x0000d94a;
+    .hook_usb_init : { *(.hook_usb_init) }
+    . = 0x0000d9a8;
+    .hook_usb_poll : { *(.hook_usb_poll) }
+    . = 0x0000d9c2;
+    .hook_usb_vbus : { *(.hook_usb_vbus) }
+
     /* Non-BLE (2.4G / USB) startup hook (replaces tjl 0xff94 at 0xd9ec). */
     . = 0x0000d9ec;
     .hook_24g_init : { *(.hook_24g_init) }
@@ -79,6 +87,8 @@ SECTIONS
     . = 0x0000fab0;
     .hook_pair_mac_inc : { *(.hook_pair_mac_inc) }
 
+    .hook_usb_out 0x00013b0e : { *(.hook_usb_out) }
+
     /* CONNECT_IND interval guard (replaces two instructions at 0x15b5c). */
     . = 0x00015b5c;
     .hook_conn_interval : { *(.hook_conn_interval) }
@@ -91,6 +101,7 @@ SECTIONS
     .elite_pnp_ptr 0x0001b724 : { LONG(elite_pnp_ram) }
     .elite_rumble_ptr 0x0001b8f0 : { LONG(elite_rumble_hook + 1) }
     .elite_map_ptr 0x0001b934 : { LONG(elite_map_ram) }
+    .wired_dinput_desc 0x0001bc8c : { *(.wired_dinput_desc) }
 
     /DISCARD/ : {
         *(.comment)

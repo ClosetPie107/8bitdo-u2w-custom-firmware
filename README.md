@@ -54,6 +54,13 @@ Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimat
     - `Home + X` → **XInput** (saved)
     - `Home + Y` → **Switch** (saved)
     - `Home` → **Last used** 2.4G mode (defaults to XInput)
+  - **Wired USB (cold boot or hot-plug):**
+    - Plug in normally → **XInput** (`2dc8:310b`, stock)
+    - Hold **`B`** while plugging in USB → **D-Input** (`2dc8:6012`, 34-byte 250 Hz reports with live 6-axis gyro, `L4`/`R4`/`PL`/`PR`, and Report ID `0x05` rumble; automatically resets to XInput on detach)
+- **Optional Switch 1 Pro BLE HOGP build (`dist/u2w-v1.10-switch1.patch.json`):**
+  - Replaces the Switch 2 BLE slot mode (`Home + Y` / `Right`) with a **Switch 1 Pro Controller BLE HOGP (`057e:2009`)** emulation for macOS / PC / Linux hosts that expect Switch 1 Pro over BLE (keeps Stock 8BitDo, Xbox Elite BLE, 4 universal slots, and wired D-Input).
+  - Flash with `python3 tools/flash.py --patch dist/u2w-v1.10-switch1.patch.json --execute` (or build with `python3 patches/u2w/build.py --variant switch1 ...`).
+  - *Note:* Because the TLSR8258 is BLE-only (no Bluetooth Classic BR/EDR), this variant is for **BLE-capable hosts (macOS / Linux / PC)**—not real Nintendo Switch 1 consoles.
 
 > [!NOTE]
 > **Why Switch 2 Bluetooth only (no Switch 1 Bluetooth)?**
@@ -133,10 +140,19 @@ cc -std=gnu99 -Wall -Wextra -Werror -DHOST_TEST \
 /tmp/test_elite
 python3 patches/u2w/test_csa2.py
 
-# Build patched image and regenerate dist/u2w-v1.10-switch2.patch.json
+# Build patched image and regenerate dist/u2w-v1.10-switch2.patch.json (or --variant switch1)
 python3 patches/u2w/build.py \
     --base backups/u2w-stock-v1.10.image.bin \
     --export-patch dist/u2w-v1.10-switch2.patch.json
+
+# Optional Switch 1 Pro BLE HOGP variant
+cc -std=gnu99 -Wall -Wextra -Werror -DHOST_TEST -DSW1_MODE \
+    patches/u2w/csa2.c patches/u2w/sw1_gatt.c patches/u2w/sw1_proto.c patches/u2w/test_sw1_proto.c -o /tmp/test_sw1_proto
+/tmp/test_sw1_proto
+python3 patches/u2w/build.py \
+    --base backups/u2w-stock-v1.10.image.bin \
+    --variant switch1 \
+    --export-patch dist/u2w-v1.10-switch1.patch.json
 ```
 
 ## License
@@ -147,6 +163,7 @@ MIT — see [LICENSE](LICENSE).
 
 ### 8BitDo Firmware, Bootloader & Flashing
 - [craigmdennis/8bitdo-ultimate-toolkit](https://github.com/craigmdennis/8bitdo-ultimate-toolkit/blob/u2w-xbox-rumble/u2w_xbox/README.md) — Xbox Elite Series 2 (`045e:0b05`) BLE identity, 39-byte HID report layout, paddle mapping, and Core Haptics / SDL rumble scaling reference
+- [sibwase/8BitDo-U2W-Enhanced](https://github.com/sibwase/8BitDo-U2W-Enhanced) (PR #6 by Sultan Mahmudov) — Switch 1 Pro Controller BLE HOGP (`057e:2009`) emulation (`sw1_gatt.c`, `sw1_proto.c`, `test_sw1_proto.c`) adapted as `--variant switch1`
 - [Crazyawk/8bitdo-ultimate2c-macos-rumble](https://github.com/Crazyawk/8bitdo-ultimate2c-macos-rumble) — Field-tested Telink `0x3208` boot-mode backup and flashing protocol (HID report ID `5`, class-`05` read/erase/write/reset framing)
 - [ascendedent/8bitdo-Linux-Software](https://github.com/ascendedent/8bitdo-Linux-Software) — Ultimate 2 protocol framing, device IDs, and report-`81` / `0x0005` firmware notes
 - [crackheadakira/8BitDoRetroKeyboardFlasher](https://github.com/crackheadakira/8BitDoRetroKeyboardFlasher) — 8BitDo Telink HID firmware flashing precedent

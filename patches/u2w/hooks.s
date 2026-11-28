@@ -69,8 +69,25 @@ _hook_batt_notify:
 _hook_input_report:
     tjl     s2_input_report_hook
 
+#ifdef S2_BOND_DIAGNOSTICS
     .section .hook_elite_notify, "ax"
     tjl     elite_notify_hook
+#else
+    .section .hook_elite_notify, "ax"
+    tjl     s2_dinput_notify_hook
+
+    .section .hook_usb_init, "ax"
+    tjl     s2_usb_init_hook
+
+    .section .hook_usb_poll, "ax"
+    tjl     s2_usb_poll_hook
+
+    .section .hook_usb_vbus, "ax"
+    tjl     s2_usb_vbus_hook
+
+    .section .hook_usb_out, "ax"
+    tjl     s2_usb_out_hook
+#endif
 
     .section .hook_conn_interval, "ax"
     .global _hook_conn_interval
