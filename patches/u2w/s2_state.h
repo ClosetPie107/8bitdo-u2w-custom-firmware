@@ -9,6 +9,43 @@
  * The final byte is reserved for the mode latch. The stock GATT values
  * occupy this area when stock Bluetooth is selected.
  */
+#ifdef SW1_MODE
+typedef struct {
+    uint32_t addr;
+    uint8_t  subcmd;
+    uint8_t  rlen;
+    uint8_t  arg0;
+    uint8_t  used;
+} sw1_pending_rsp_t;
+
+typedef struct {
+    uint8_t cccd_in30[2];     /* Input 0x30 (Standard full + IMU) CCCD */
+    uint8_t cccd_in21[2];     /* Input 0x21 (Subcommand reply) CCCD */
+    uint8_t cccd_in3f[2];     /* Input 0x3F (Simple HID) CCCD */
+    uint8_t cccd_bat[2];      /* Battery Level (0x2A19) CCCD */
+    uint8_t cccd_svc[2];      /* GATT Service Changed (0x2A05) CCCD */
+    uint8_t bat_level;        /* Battery Level attribute value (0..100%) */
+    uint8_t proto_mode;       /* HID Protocol Mode attribute value (0x01 = Report) */
+    uint8_t dummy_val[4];     /* Generic attribute value buffer */
+    uint8_t input_mode;       /* Current Switch 1 report mode (0x3F or 0x30) */
+    uint8_t imu_enabled;      /* 1 = include live IMU samples in 0x30 reports */
+    uint8_t vib_enabled;      /* 1 = HD rumble active */
+    uint8_t player_lights;    /* Stored player LED mask from subcmd 0x30 */
+    uint8_t report_timer;     /* Wrapping 0..255 counter for 0x30 / 0x21 reports */
+    uint8_t vib_cnt;          /* Vibrator report nibble state */
+    uint8_t flags;            /* SW1_FLAG_* runtime state bits */
+    uint8_t last_bat_pct;     /* Last battery % notified over Battery Service */
+    uint8_t q_head;           /* Pending 0x21 response ring head */
+    uint8_t q_tail;           /* Pending 0x21 response ring tail */
+    uint8_t q_count;          /* Pending 0x21 response ring count */
+    uint8_t has_last_simple;  /* 1 = last_simple holds previous 0x3F payload */
+    uint8_t simple_idle_div;  /* Periodic keepalive counter for 0x3F mode */
+    uint8_t last_simple[11];  /* Previous 0x3F report body for change detection */
+    sw1_pending_rsp_t pending_q[4]; /* Back-to-back subcommand reply FIFO */
+} s2_state_t;
+
+#define S2_STATE_BYTES sizeof(s2_state_t)
+#else
 typedef struct {
     uint8_t valid;      /* 0=empty, 2=flash read [rlen, addr(4)], 3=const payload id */
     uint8_t cmd;
@@ -70,6 +107,7 @@ typedef struct {
 #else
 #define S2_STATE_BYTES (offsetof(s2_state_t, pending_q) + sizeof(s2_pending_q_t))
 #endif
+#endif
 typedef char s2_state_fits_in_ram[S2_STATE_BYTES <= 111u ? 1 : -1];
 
 #ifdef HOST_TEST
@@ -78,6 +116,19 @@ extern s2_state_t g_s2_test_state;
 #else
 #define S2_STATE ((s2_state_t *)0x00845f08u)
 #endif
+
+/* Switch 1 BLE HOGP ATT value handles (used when compiled with -DSW1_MODE) */
+#define SW1_H_BAT_LVL       0x0011u
+#define SW1_H_IN30          0x001du
+#define SW1_H_IN21          0x0021u
+#define SW1_H_IN3F          0x0025u
+#define SW1_H_OUT01         0x0029u
+#define SW1_H_OUT10         0x002cu
+#define SW1_BODY_LEN        48u
+#define SW1_SIMPLE_BODY_LEN 11u
+#define SW1_FLAG_RUMBLE_ACTIVE 0x01u
+#define PROP_INDICATE       0x20u
+#define S2_SLOT_MODE_SW1    S2_SLOT_MODE_S2
 
 /* Exact Switch 2 Pro Controller GATT handles */
 #define S2_H_COMMON_INPUT   0x000au
@@ -159,6 +210,19 @@ static inline uint8_t s2_slot_mode_set(uint8_t slot_modes, uint8_t slot, uint8_t
 
 #define S2_ADV_FORCE_DISCOVERY  0xffu
 #define S2_ADV_WAKE_FLAG        0x81u
+
+#ifdef SW1_MODE
+extern const telink_attr_t sw1_gatt_table[];
+extern const uint8_t sw1_adv_data[29];
+extern const uint8_t sw1_scan_rsp[16];
+int  sw1_out01_write_cb(void *p);
+int  sw1_out10_write_cb(void *p);
+int  sw1_send_input_report(void);
+void sw1_notify_battery(void);
+void sw1_flush_pending_replies(void);
+void sw1_on_ble_connect(void);
+void sw1_on_ble_disconnect(void);
+#endif
 
 /* Shared functions across patch units */
 extern const telink_attr_t s2_gatt_table[];
