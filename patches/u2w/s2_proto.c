@@ -1306,31 +1306,44 @@ static void s2_pack_motion(uint8_t rep[63]) {
         t12 = s->scratch.imu.sample_time12;
         dt8 = step > 255u ? 255u : (uint8_t)step;
 
-        /* Integrate Q20 unit quaternion q = [w, x, y, z] using 32-bit math only.
-         * 0.5 * (rad(500)/16384) * (1/15625) * 2^20 = 0.017872 ≈ 146 / 8192. */
-        int32_t hx = s2_clamp_i32((((gyro[0] * 146) >> 3) * (int32_t)dt_ticks) >> 10, -32767, 32767);
-        int32_t hy = s2_clamp_i32((((gyro[1] * 146) >> 3) * (int32_t)dt_ticks) >> 10, -32767, 32767);
-        int32_t hz = s2_clamp_i32((((gyro[2] * 146) >> 3) * (int32_t)dt_ticks) >> 10, -32767, 32767);
-
+        /* Integrate Q20 unit quaternion q = [w, x, y, z] using 32-bit math only,
+         * in sub-steps of <= 96 ticks (6.1 ms) so a late report never clips
+         * the per-step half-angle (<= 0.028 rad at 500 dps).
+         * 0.5 * (rad(500)/16384) * (1/15625) * 2^20 = 0.0178722 ~= 2343 / 131072. */
+        int32_t wx = (gyro[0] * 2343) >> 7;
+        int32_t wy = (gyro[1] * 2343) >> 7;
+        int32_t wz = (gyro[2] * 2343) >> 7;
         int32_t w = s->scratch.imu.q[0];
         int32_t x = s->scratch.imu.q[1];
         int32_t y = s->scratch.imu.q[2];
         int32_t z = s->scratch.imu.q[3];
-        int32_t w15 = w >> 5, x15 = x >> 5, y15 = y >> 5, z15 = z >> 5;
+        uint16_t left = dt_ticks;
+        while (left != 0u) {
+            uint16_t n = left > 96u ? 96u : left;
+            left = (uint16_t)(left - n);
+            int32_t hx = (wx * (int32_t)n) >> 10;
+            int32_t hy = (wy * (int32_t)n) >> 10;
+            int32_t hz = (wz * (int32_t)n) >> 10;
+            int32_t w15 = w >> 5, x15 = x >> 5, y15 = y >> 5, z15 = z >> 5;
 
-        w += (-x15 * hx - y15 * hy - z15 * hz) >> 15;
-        x += ( w15 * hx + y15 * hz - z15 * hy) >> 15;
-        y += ( w15 * hy - x15 * hz + z15 * hx) >> 15;
-        z += ( w15 * hz + x15 * hy - y15 * hx) >> 15;
+            w += (-x15 * hx - y15 * hy - z15 * hz) >> 15;
+            x += ( w15 * hx + y15 * hz - z15 * hy) >> 15;
+            y += ( w15 * hy - x15 * hz + z15 * hx) >> 15;
+            z += ( w15 * hz + x15 * hy - y15 * hx) >> 15;
 
-        /* One Newton-Raphson renormalization step in Q14: scale = 1.5 - 0.5*norm2 */
-        int32_t w14 = w >> 6, x14 = x >> 6, y14 = y >> 6, z14 = z >> 6;
-        int32_t norm2_q14 = (w14 * w14 + x14 * x14 + y14 * y14 + z14 * z14) >> 14;
-        int32_t scale_q14 = (3 << 13) - (norm2_q14 >> 1);
-        s->scratch.imu.q[0] = ((w >> 4) * scale_q14) >> 10;
-        s->scratch.imu.q[1] = ((x >> 4) * scale_q14) >> 10;
-        s->scratch.imu.q[2] = ((y >> 4) * scale_q14) >> 10;
-        s->scratch.imu.q[3] = ((z >> 4) * scale_q14) >> 10;
+            /* One Newton-Raphson renormalization step in Q14: scale = 1.5 - 0.5*norm2 */
+            int32_t w14 = w >> 6, x14 = x >> 6, y14 = y >> 6, z14 = z >> 6;
+            int32_t norm2_q14 = (w14 * w14 + x14 * x14 + y14 * y14 + z14 * z14) >> 14;
+            int32_t scale_q14 = (3 << 13) - (norm2_q14 >> 1);
+            w = ((w >> 4) * scale_q14) >> 10;
+            x = ((x >> 4) * scale_q14) >> 10;
+            y = ((y >> 4) * scale_q14) >> 10;
+            z = ((z >> 4) * scale_q14) >> 10;
+        }
+        s->scratch.imu.q[0] = w;
+        s->scratch.imu.q[1] = x;
+        s->scratch.imu.q[2] = y;
+        s->scratch.imu.q[3] = z;
     }
 
     /* Smallest-three quaternion encoding: [q0, q1, q2, q3] = [x, y, z, w]. */
