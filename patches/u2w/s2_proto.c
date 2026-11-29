@@ -1374,11 +1374,24 @@ static void s2_pack_motion(uint8_t rep[63]) {
     s2_put_bits(rep, 140u, 14u, 0x30f0u); /* hdr=0xf0, fixed=0x10, bit153=1 */
     s2_put_bits(rep, 154u, 2u, sel);
 
+    /* Smallest-three, scaled to the largest component (as in SDL's Switch 2
+     * decoder): send the other three as Q20 ratios to the omitted largest one,
+     * biased by +2^20 into [0, 2^21-1]. Shift-subtract division: |c| <= best,
+     * best >= 2^19. */
     for (unsigned k = 0; k < 3u; k++) {
         int32_t c = qc[(sel + k) & 3u];
-        /* Scale by sqrt(2) (23170 / 16384) and bias +2^20 into [0, 2^21-1]. */
-        int32_t c_s2 = ((c >> 6) * 23170) >> 8;
-        int32_t raw = s2_clamp_i32(c_s2 + (1 << 20), 0, (1 << 21) - 1);
+        uint32_t num = (uint32_t)(c < 0 ? -c : c);
+        uint32_t ratio = 0u;
+        for (unsigned b = 0; b < 21u; b++) {
+            ratio <<= 1;
+            if (num >= (uint32_t)best) {
+                num -= (uint32_t)best;
+                ratio |= 1u;
+            }
+            num <<= 1;
+        }
+        int32_t r = c < 0 ? -(int32_t)ratio : (int32_t)ratio;
+        int32_t raw = s2_clamp_i32(r + (1 << 20), 0, (1 << 21) - 1);
         s2_put_bits(rep, 157u + k * 21u, 21u, (uint32_t)raw);
     }
 
