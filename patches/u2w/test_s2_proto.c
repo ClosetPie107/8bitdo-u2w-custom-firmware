@@ -171,6 +171,34 @@ static void send_vib_cmd(uint8_t cmd, uint8_t sub, const uint8_t *payload, uint1
     s2_vib_cmd_write_cb(att);
 }
 
+static void test_characteristic_declarations(void) {
+    static const uint8_t pro2_decl[] = {
+        0x12, 0x0e, 0x00, 0xf8, 0xc0, 0xfc, 0x5f, 0x75, 0x32, 0x58,
+        0x82, 0x19, 0x46, 0x3e, 0xec, 0x6c, 0x86, 0x92, 0x74,
+    };
+    static const uint8_t name_decl[] = { 0x02, 0x35, 0x00, 0x00, 0x2a };
+    assert(s2_gatt_table[0x0d].attrLen == sizeof(pro2_decl));
+    assert(memcmp(s2_gatt_table[0x0d].pAttrValue, pro2_decl, sizeof(pro2_decl)) == 0);
+    assert(s2_gatt_table[0x34].attrLen == sizeof(name_decl));
+    assert(memcmp(s2_gatt_table[0x34].pAttrValue, name_decl, sizeof(name_decl)) == 0);
+
+    unsigned count = 0;
+    for (unsigned h = 1; h <= 0x3b; h++) {
+        const telink_attr_t *decl = &s2_gatt_table[h];
+        if (decl->uuidLen != 2 || memcmp(decl->uuid, "\x03\x28", 2) != 0) continue;
+        assert(decl->attrLen == 5 || decl->attrLen == 19);
+        const uint8_t *bytes = decl->pAttrValue;
+        unsigned value_handle = bytes[1] | ((unsigned)bytes[2] << 8);
+        assert(value_handle == h + 1 && value_handle <= 0x3b);
+        const telink_attr_t *value = &s2_gatt_table[value_handle];
+        assert(value->uuidLen == decl->attrLen - 3);
+        assert((uintptr_t)value->uuid % 4u == 0);
+        assert(memcmp(value->uuid, bytes + 3, value->uuidLen) == 0);
+        count++;
+    }
+    assert(count == 20);
+}
+
 int main(void) {
     memset(mock_bond_flash, 0xff, sizeof(mock_bond_flash));
 
@@ -189,6 +217,7 @@ int main(void) {
     assert(s2_gatt_table[0x23].pAttrValue != s2_gatt_table[0x27].pAttrValue);
     assert(s2_gatt_table[0x27].pAttrValue != s2_gatt_table[0x2f].pAttrValue);
     assert(s2_gatt_table[0x2f].pAttrValue != s2_gatt_table[0x3b].pAttrValue);
+    test_characteristic_declarations();
     printf("PASS: GATT handle table verified (0x0001..0x003b)\n");
 
     /* 2b. Verify C CSA #2 channel selector (BLE 5.0 Vol 6 Part C §3.1) & PHY resolver */

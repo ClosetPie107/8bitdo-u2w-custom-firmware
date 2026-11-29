@@ -156,6 +156,11 @@ python3 patches/u2w/build.py \
     --export-patch dist/u2w-v1.10-switch1.patch.json
 ```
 
+Switch 2 GATT declaration values share UUID bytes with their value attributes.
+Keep those UUID pointers word-aligned for the stock ATT lookup. When changing
+this layout, verify uncached Find Information, Read By Type (`0x2803` and a
+128-bit characteristic UUID), and a direct declaration read on hardware.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
