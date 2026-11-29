@@ -1,14 +1,15 @@
 # 8BitDo Ultimate 2 — Custom Firmware
 
-Unofficial open-source custom firmware patches for two **different** 8BitDo Ultimate 2 hardware targets (commonly confused because both share the *"Ultimate 2"* name):
+Unofficial open-source custom firmware patches for **8BitDo Ultimate 2** hardware targets (note that the *Ultimate 2 Wireless* and *Ultimate 2 Bluetooth* are completely different hardware platforms):
 
 | Hardware Target | Layout / Model | What Gets Flashed | Flasher | Guide |
 | --- | --- | --- | --- | --- |
 | **Ultimate 2 Wireless** (`PID 0x6012`, stock v1.10) | **Xbox** layout (A/B/X/Y) | **Controller** (Telink TLSR8258) | `tools/flash.py` | **This README** (below) |
+| **Ultimate 2 Bluetooth** (`PID 0x600f`, stock v2.01) | **Switch** layout (B/A/Y/X) | **Controller** (Yichip YC3121-L) | `tools/u2bt_ctrl_flash.py` | **[U2BT_CONTROLLER.md](U2BT_CONTROLLER.md)** |
 | **Ultimate 2 Bluetooth** (`PID 0x6011`, stock v1.03) | **Switch** layout (B/A/Y/X) | **2.4G USB Receiver** (JieLi BR22) | `tools/u2bt_flash.py` | **[U2BT_DONGLE.md](U2BT_DONGLE.md)** |
 
 > [!NOTE]
-> Both flashers verify hardware identity (`CMD_IDENTIFY` logical PID + bootloader checks) before erasing anything and will abort early if you accidentally run the wrong tool on the wrong controller or receiver.
+> All flashers verify hardware identity (`CMD_IDENTIFY` logical PID + bootloader checks) before erasing anything and will abort early if you accidentally run the wrong tool on the wrong controller or receiver.
 
 ---
 
