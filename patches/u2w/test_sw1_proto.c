@@ -16,6 +16,29 @@
 #include "s2_state.h"
 
 s2_state_t g_s2_test_state;
+uint8_t g_sw1_test_usb;
+
+static uint8_t  last_usb_id;
+static uint8_t  last_usb_buf[64];
+static uint32_t last_usb_len;
+static int      usb_calls;
+static int      usb_busy_count;
+static uint32_t mock_tick;
+
+int host_usb_send(const uint8_t *p, uint32_t len, uint8_t report_id) {
+    assert(len == SW1_USB_BODY_LEN);
+    if (usb_busy_count > 0) {
+        usb_busy_count--;
+        return 0; /* EP4 busy */
+    }
+    last_usb_id = report_id;
+    last_usb_len = len;
+    memcpy(last_usb_buf, p, len);
+    usb_calls++;
+    return 1;
+}
+
+uint32_t host_get_system_tick(void) { return mock_tick; }
 
 static uint16_t last_noti_handle;
 static uint8_t  last_noti_buf[128];
@@ -415,6 +438,130 @@ int main(void) {
     mock_bond_flash[1][28] ^= 0xffu;
     assert(s2_cfg_load() == 0u);
     printf("PASS: Flash persistence & 4-slot Switch 1 mode resolution verified!\n");
+
+    /* 10. Wired USB Switch 1 Pro Controller (057e:2009) descriptors */
+    assert(sw1_usb_dev_desc[0] == 18u && sw1_usb_dev_desc[1] == 0x01u && sw1_usb_dev_desc[7] == 8u);
+    assert(sw1_usb_dev_desc[8] == 0x7eu && sw1_usb_dev_desc[9] == 0x05u);
+    assert(sw1_usb_dev_desc[10] == 0x09u && sw1_usb_dev_desc[11] == 0x20u);
+    assert(sw1_usb_cfg_desc[2] == sizeof(sw1_usb_cfg_desc) && sw1_usb_cfg_desc[3] == 0u);
+    assert(sw1_usb_cfg_desc[18] == 9u && sw1_usb_cfg_desc[19] == 0x21u && sw1_usb_cfg_desc[24] == 0x22u);
+    assert((sw1_usb_cfg_desc[25] | (sw1_usb_cfg_desc[26] << 8)) == sizeof(sw1_usb_report_desc));
+    assert(sw1_usb_cfg_desc[29] == 0x84u && sw1_usb_cfg_desc[36] == 0x05u); /* EP4 IN, EP5 OUT */
+    {
+        /* Report descriptor: well-formed short items, balanced collections, expected report IDs. */
+        static const uint8_t kIds[7] = { 0x30u, 0x21u, 0x81u, 0x01u, 0x10u, 0x80u, 0x82u };
+        unsigned i = 0, depth = 0, nids = 0;
+        while (i < sizeof(sw1_usb_report_desc)) {
+            uint8_t pfx = sw1_usb_report_desc[i];
+            unsigned sz = (pfx & 3u) == 3u ? 4u : (pfx & 3u);
+            if (pfx == 0xa1u) depth++;
+            if (pfx == 0xc0u) { assert(depth > 0u); depth--; }
+            if (pfx == 0x85u) { assert(nids < 7u && sw1_usb_report_desc[i + 1] == kIds[nids]); nids++; }
+            i += 1u + sz;
+        }
+        assert(i == sizeof(sw1_usb_report_desc) && depth == 0u && nids == 7u);
+    }
+    printf("PASS: Wired Switch 1 USB descriptors verified (report descriptor %zu B)!\n",
+           sizeof(sw1_usb_report_desc));
+
+    /* 11. Wired USB: 0x80 handshake, 0x01 subcommands -> 0x21, paced 0x30 streaming */
+    memset(&g_s2_test_state, 0xa5, sizeof(g_s2_test_state));
+    sw1_usb_begin();
+    g_sw1_test_usb = 1u;
+    assert(g_s2_test_state.input_mode == 0x30u && g_s2_test_state.vib_enabled == 1u);
+    assert(g_s2_test_state.usb_stream == 0u && g_s2_test_state.q_count == 0u);
+    noti_calls = 0;
+    usb_calls = 0;
+    {
+        const uint8_t hs[2] = { 0x80u, 0x02u };
+        sw1_usb_out(hs, 2u);
+        assert(usb_calls == 1 && last_usb_id == 0x81u && last_usb_buf[0] == 0x02u);
+        const uint8_t st[2] = { 0x80u, 0x01u };
+        sw1_usb_out(st, 2u);
+        assert(last_usb_id == 0x81u && last_usb_buf[0] == 0x01u && last_usb_buf[2] == 0x03u);
+        assert(last_usb_buf[3] == 0xe4u && last_usb_buf[8] == 0x09u); /* big-endian BD_ADDR */
+        /* EP4 busy: 0x81 reply is retried from the poll loop */
+        usb_busy_count = 1;
+        const uint8_t baud[2] = { 0x80u, 0x03u };
+        sw1_usb_out(baud, 2u);
+        assert(usb_calls == 2 && g_s2_test_state.usb_pend81 == 0x03u);
+        sw1_usb_poll();
+        assert(usb_calls == 3 && last_usb_buf[0] == 0x03u && g_s2_test_state.usb_pend81 == 0u);
+        /* No 0x30 streaming before 0x80 0x04 */
+        mock_tick = 1000u << 10;
+        sw1_usb_poll();
+        assert(usb_calls == 3);
+        const uint8_t hid_only[2] = { 0x80u, 0x04u };
+        sw1_usb_out(hid_only, 2u);
+        assert(g_s2_test_state.usb_stream == 1u && usb_calls == 3);
+    }
+    {
+        /* Subcommand 0x02 (device info) via USB Output 0x01 -> Input 0x21, 63-byte body */
+        uint8_t out01[64];
+        memset(out01, 0, sizeof(out01));
+        out01[0] = 0x01u;
+        out01[1] = 0x00u;
+        const uint8_t neutral[8] = { 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40 };
+        memcpy(&out01[2], neutral, 8u);
+        out01[10] = 0x02u;
+        sw1_usb_out(out01, 11u);
+        assert(usb_calls == 4 && last_usb_id == 0x21u && last_usb_len == 63u);
+        assert(last_usb_buf[12] == 0x82u && last_usb_buf[13] == 0x02u && last_usb_buf[16] == 0x03u);
+        assert((last_usb_buf[1] & 0x0fu) == 0x01u && (last_usb_buf[1] & 0x10u)); /* USB powered + charging */
+        /* SPI read 0x6020 (IMU cal) */
+        out01[10] = 0x10u;
+        out01[11] = 0x20u; out01[12] = 0x60u; out01[13] = 0x00u; out01[14] = 0x00u; out01[15] = 24u;
+        sw1_usb_out(out01, 16u);
+        assert(last_usb_id == 0x21u && last_usb_buf[12] == 0x90u && last_usb_buf[18] == 24u);
+        assert(last_usb_buf[19 + 7] == 0x40u);
+        /* Enable IMU (0x40) */
+        out01[10] = 0x40u; out01[11] = 1u;
+        sw1_usb_out(out01, 12u);
+        assert(g_s2_test_state.imu_enabled == 1u);
+    }
+    {
+        /* Paced 0x30: at most one report per 8 ms (125 ticks of 1024 sys-ticks) */
+        mock_imu[0] = 0x1234; mock_imu[5] = -2;
+        mock_tick = 5000u << 10;
+        int before = usb_calls;
+        sw1_usb_poll();
+        assert(usb_calls == before + 1 && last_usb_id == 0x30u && last_usb_len == 63u);
+        assert(last_usb_buf[12] == 0x34u && last_usb_buf[13] == 0x12u);
+        assert(last_usb_buf[12 + 24 + 10] == 0xfeu && last_usb_buf[12 + 24 + 11] == 0xffu);
+        for (unsigned i = SW1_BODY_LEN; i < SW1_USB_BODY_LEN; i++) assert(last_usb_buf[i] == 0u);
+        mock_tick += 124u << 10;
+        sw1_usb_poll();
+        assert(usb_calls == before + 1);
+        mock_tick += 1u << 10;
+        sw1_usb_poll();
+        assert(usb_calls == before + 2 && last_usb_id == 0x30u);
+        /* Busy EP4 does not consume the slot: retried on the next poll */
+        mock_tick += 200u << 10;
+        usb_busy_count = 1;
+        sw1_usb_poll();
+        assert(usb_calls == before + 2);
+        sw1_usb_poll();
+        assert(usb_calls == before + 3);
+        /* 0x80 0x05 stops streaming */
+        const uint8_t stop[2] = { 0x80u, 0x05u };
+        sw1_usb_out(stop, 2u);
+        mock_tick += 200u << 10;
+        sw1_usb_poll();
+        assert(usb_calls == before + 3 && g_s2_test_state.usb_stream == 0u);
+    }
+    {
+        /* Output 0x10 rumble over USB drives the ERM motors; no GATT traffic at all */
+        unsigned r0 = mock_rumble_calls;
+        uint8_t out10[10] = { 0x10u, 0x01u, 0x00, 0xc8, 0x00, 0x72, 0x00, 0xc8, 0x00, 0x72 };
+        sw1_usb_out(out10, sizeof(out10));
+        assert(mock_rumble_calls == r0 + 1u && mock_rumble[0] > 0u && mock_rumble[1] > 0u);
+        /* Oversized / truncated reports are ignored */
+        const uint8_t tiny[1] = { 0x80u };
+        sw1_usb_out(tiny, 1u);
+        assert(noti_calls == 0);
+    }
+    g_sw1_test_usb = 0u;
+    printf("PASS: Wired USB Switch 1 handshake, 0x21 replies, paced 0x30 IMU stream & rumble verified!\n");
 
     return 0;
 }

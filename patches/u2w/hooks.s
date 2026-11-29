@@ -87,6 +87,55 @@ _hook_input_report:
 
     .section .hook_usb_out, "ax"
     tjl     s2_usb_out_hook
+
+#ifdef SW1_MODE
+    /* Wired Switch 1 Pro Controller (057e:2009) GET_DESCRIPTOR getter call sites:
+     * each stub passes its index in r2 to the shared sw1_usb_desc_hook (sw1_proto.c). */
+    .section .hook_usb_cfg_desc, "ax"
+    tjl     sw1_usb_cfg_stub
+
+    .section .hook_usb_dev_desc, "ax"
+    tjl     sw1_usb_dev_stub
+
+    .section .hook_usb_str_mfr, "ax"
+    tjl     sw1_usb_mfr_stub
+
+    .section .hook_usb_str_product, "ax"
+    tjl     sw1_usb_product_stub
+
+    .section .hook_usb_hid_desc, "ax"
+    tjl     sw1_usb_hid_stub
+
+    .section .hook_usb_report_desc, "ax"
+    tjl     sw1_usb_report_stub
+
+    .section .cave.usbdesc, "ax"
+    /* Global labels: TC32 ld mis-encodes `tjl` to section+addend relocations. */
+    .global sw1_usb_cfg_stub
+sw1_usb_cfg_stub:
+    tmovs   r2, #0
+    tj      sw1_usb_desc_hook
+    .global sw1_usb_dev_stub
+sw1_usb_dev_stub:
+    tmovs   r2, #1
+    tj      sw1_usb_desc_hook
+    .global sw1_usb_mfr_stub
+sw1_usb_mfr_stub:
+    tmovs   r2, #2
+    tj      sw1_usb_desc_hook
+    .global sw1_usb_product_stub
+sw1_usb_product_stub:
+    tmovs   r2, #3
+    tj      sw1_usb_desc_hook
+    .global sw1_usb_hid_stub
+sw1_usb_hid_stub:
+    tmovs   r2, #4
+    tj      sw1_usb_desc_hook
+    .global sw1_usb_report_stub
+sw1_usb_report_stub:
+    tmovs   r2, #5
+    tj      sw1_usb_desc_hook
+#endif
 #endif
 
     .section .hook_conn_interval, "ax"

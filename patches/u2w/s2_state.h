@@ -41,6 +41,9 @@ typedef struct {
     uint8_t has_last_simple;  /* 1 = last_simple holds previous 0x3F payload */
     uint8_t simple_idle_div;  /* Periodic keepalive counter for 0x3F mode */
     uint8_t last_simple[11];  /* Previous 0x3F report body for change detection */
+    uint8_t usb_stream;       /* Wired USB: 1 = stream 0x30 reports (after 0x80 0x04) */
+    uint8_t usb_pend81;       /* Wired USB: 0x80 command whose 0x81 reply is awaiting EP4 */
+    uint16_t usb_last_tick;   /* Wired USB: (REG_SYSTEM_TICK >> 10) of the last 0x30 report */
     sw1_pending_rsp_t pending_q[4]; /* Back-to-back subcommand reply FIFO */
 } s2_state_t;
 
@@ -125,7 +128,20 @@ extern s2_state_t g_s2_test_state;
 #define SW1_H_OUT01         0x0029u
 #define SW1_H_OUT10         0x002cu
 #define SW1_BODY_LEN        48u
+#define SW1_USB_BODY_LEN    63u   /* Wired USB reports: Report ID + 63 bytes */
 #define SW1_SIMPLE_BODY_LEN 11u
+
+/* Stock USB persona latch at 0x84651b: 0 = XInput, 1 = wired D-Input (Hold B),
+ * 2 = wired Switch 1 Pro Controller (Hold Y, switch1 builds only). */
+#define USB_MODE_DINPUT     1u
+#define USB_MODE_SWITCH     2u
+#ifdef HOST_TEST
+extern uint8_t g_sw1_test_usb;
+#define SW1_USB_ACTIVE()    (g_sw1_test_usb != 0u)
+#else
+#define SW1_USB_ACTIVE()    (*(volatile uint8_t *)0x0084651bu == USB_MODE_SWITCH && \
+                             *(volatile uint8_t *)0x00846524u != 0u)
+#endif
 #define SW1_FLAG_RUMBLE_ACTIVE 0x01u
 #define PROP_INDICATE       0x20u
 #define S2_SLOT_MODE_SW1    S2_SLOT_MODE_S2
@@ -222,6 +238,13 @@ void sw1_notify_battery(void);
 void sw1_flush_pending_replies(void);
 void sw1_on_ble_connect(void);
 void sw1_on_ble_disconnect(void);
+/* Wired USB Switch 1 Pro Controller (057e:2009) */
+extern const uint8_t sw1_usb_dev_desc[18];
+extern const uint8_t sw1_usb_cfg_desc[41];
+extern const uint8_t sw1_usb_report_desc[203];
+void sw1_usb_begin(void);
+void sw1_usb_out(const uint8_t *buf, uint32_t len);
+void sw1_usb_poll(void);
 #endif
 
 /* Shared functions across patch units */

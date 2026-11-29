@@ -26,6 +26,7 @@ SECTIONS
         *(.cave.csa2)
         *(.cave.interval)
         *(.cave.phy_update)
+        *(.cave.usbdesc)
         *(.text .text.*)
         . = ALIGN(4);
         *(.rodata .rodata.*)
@@ -88,6 +89,14 @@ SECTIONS
     .hook_pair_mac_inc : { *(.hook_pair_mac_inc) }
 
     .hook_usb_out 0x00013b0e : { *(.hook_usb_out) }
+
+    /* Wired Switch 1 Pro GET_DESCRIPTOR getter call sites (switch1 builds only). */
+    .hook_usb_cfg_desc 0x00013700 : { *(.hook_usb_cfg_desc) }
+    .hook_usb_dev_desc 0x00013714 : { *(.hook_usb_dev_desc) }
+    .hook_usb_str_mfr 0x0001372c : { *(.hook_usb_str_mfr) }
+    .hook_usb_str_product 0x00013738 : { *(.hook_usb_str_product) }
+    .hook_usb_hid_desc 0x00013786 : { *(.hook_usb_hid_desc) }
+    .hook_usb_report_desc 0x00013796 : { *(.hook_usb_report_desc) }
 
     /* CONNECT_IND interval guard (replaces two instructions at 0x15b5c). */
     . = 0x00015b5c;

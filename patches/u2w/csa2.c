@@ -100,9 +100,11 @@ extern void stock_usb_out(const uint8_t *buf, uint32_t len);
 extern int  stock_usb_ep4_send(const uint8_t *buf, uint32_t len, uint8_t report_id);
 extern void stock_set_rumble(uint8_t left, uint8_t right, uint8_t duration);
 extern int  elite_notify_hook(uint32_t conn, uint32_t handle, const uint8_t *value, int len);
+extern uint8_t stock_is_non_ble(void);
+/* Peer MCU UART request: cmd, payload, payload length, reply callback (Thumb address), arg. */
+extern int  stock_uart_request(uint8_t cmd, const uint8_t *payload, uint32_t len, const void *cb, uint32_t arg);
 #ifdef S2_BOND_DIAGNOSTICS
 extern uint8_t stock_profile_led_slot(void);
-extern uint8_t stock_is_non_ble(void);
 #endif
 
 extern const uint8_t s2_scan_rsp[16];
@@ -519,7 +521,15 @@ static void s2_usb_check_vbus(void) {
     if (!(REG_USB_VBUS & 0x02u)) {
         USB_REGS[3] = 0u;
     } else if (!USB_REGS[1] && !USB_REGS[3]) {
+#ifdef SW1_MODE
+        /* Hold B = wired D-Input (1), Hold Y = wired Switch 1 Pro Controller (2). */
+        uint8_t mode = s2_sample_matrix(4u, 0x02u) ? USB_MODE_DINPUT
+                     : (s2_sample_matrix(2u, 0x02u) ? USB_MODE_SWITCH : 0u);
+        if (mode == USB_MODE_SWITCH) sw1_usb_begin();
+        USB_REGS[3] = mode;
+#else
         USB_REGS[3] = s2_sample_matrix(4u, 0x02u);
+#endif
     }
 }
 
@@ -536,10 +546,30 @@ int s2_usb_vbus_hook(int update) {
     return stock_usb_vbus_poll(update);
 }
 
+/* Stock IMU poller 0xe528 (RAM task 0x408) asks the peer MCU for IMU data (UART cmd 0x17,
+ * reply stored at 0x846d04 by callback 0xe4b5) every 7.5 ms in the BT switch position, but
+ * skips it entirely in the 2.4G position while USB is active. Fill exactly that gap for the
+ * wired D-Input / Switch latches, reusing stock's poll timestamp (0x845fa4) and peer-ready
+ * flag (0x845f84). 0x846040 != 0 is stock's own 50 ms poller (0xe4dc), so leave it alone. */
+static void s2_usb_imu_poll(void) {
+    if (USB_REGS[12] && REG8(0x00846040u) == 0u && stock_is_non_ble() && REG8(0x00845f84u) == 1u &&
+        (uint32_t)(REG_SYSTEM_TICK - REG32(0x00845fa4u)) > 120000u) {
+        REG32(0x00845fa4u) = REG_SYSTEM_TICK;
+        stock_uart_request(0x17u, 0, 0u, (const void *)0x0000e4b5u, 0u);
+    }
+}
+
 /* Hooked at 0xd9a8 (replaces `tjl 0x112c0`). */
 void s2_usb_poll_hook(void) {
+    if (USB_REGS[3]) {
+        s2_usb_imu_poll();
+    }
     if (!USB_REGS[3]) {
         stock_usb_poll();
+#ifdef SW1_MODE
+    } else if (USB_REGS[3] == USB_MODE_SWITCH) {
+        sw1_usb_poll();
+#endif
     } else if (USB_REGS[1] == 2u) {
         stock_input_report();
     }
@@ -547,7 +577,12 @@ void s2_usb_poll_hook(void) {
 
 /* Hooked at 0xe460 (replaces `tjl 0x188d0` at end of stock_input_report). */
 int s2_dinput_notify_hook(uint32_t conn, uint32_t handle, const uint8_t *value, int len) {
+#ifdef SW1_MODE
+    /* Only the D-Input latch sends stock 34-byte reports; Switch mode (2) has its own path. */
+    if (USB_REGS[3] == USB_MODE_DINPUT && USB_REGS[12]) {
+#else
     if (USB_REGS[3] && USB_REGS[12]) {
+#endif
         return stock_usb_ep4_send(value, 33u, 1u);
     }
     return elite_notify_hook(conn, handle, value, len);
@@ -556,6 +591,12 @@ int s2_dinput_notify_hook(uint32_t conn, uint32_t handle, const uint8_t *value, 
 /* Hooked at 0x13b0e (replaces `tjl 0x10ea0`). */
 void s2_usb_out_hook(const uint8_t *buf, uint32_t len) {
     stock_usb_out(buf, len);
+#ifdef SW1_MODE
+    if (USB_REGS[3] == USB_MODE_SWITCH) {
+        sw1_usb_out(buf, len);
+        return;
+    }
+#endif
     if (USB_REGS[3] && len >= 3u && buf[0] == 5u) {
         stock_set_rumble(buf[1], buf[2], 0u);
     }

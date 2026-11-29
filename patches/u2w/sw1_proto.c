@@ -26,6 +26,10 @@ extern void     host_flash_read(uint32_t addr, uint32_t len, uint8_t *buf);
 extern void     host_flash_write(uint32_t addr, uint32_t len, const uint8_t *buf);
 extern void     host_flash_erase(uint32_t addr);
 extern void     host_set_rumble(uint8_t left, uint8_t right, uint8_t duration);
+extern int      host_usb_send(const uint8_t *p, uint32_t len, uint8_t report_id);
+extern uint32_t host_get_system_tick(void);
+#define CALL_USB_SEND(p, l, id)         host_usb_send((p), (l), (id))
+#define CALL_SYSTEM_TICK()              host_get_system_tick()
 #define CALL_GATT_NOTIFY(c, h, p, l)    host_gatt_notify((c), (h), (p), (l))
 #define CALL_GET_BAT_PCT()              host_get_battery_pct()
 #define CALL_GET_IMU(ax,ay,az,gx,gy,gz) host_get_imu((ax),(ay),(az),(gx),(gy),(gz))
@@ -40,6 +44,10 @@ extern void    stock_flash_enable_writes(void);
 extern void    stock_flash_protect(void);
 extern int     stock_l2cap_rx(uint16_t conn_h, uint8_t *raw);
 extern void    stock_set_rumble(uint8_t left, uint8_t right, uint8_t duration);
+/* Writes Report ID + len bytes to EP4 IN; returns 1 when queued, 0 if busy / not configured. */
+extern int     stock_usb_ep4_send(const uint8_t *buf, uint32_t len, uint8_t report_id);
+#define CALL_USB_SEND(p, l, id)         stock_usb_ep4_send((p), (l), (id))
+#define CALL_SYSTEM_TICK()              (*(volatile uint32_t *)0x00800740u)
 #define CALL_GATT_NOTIFY(c, h, p, l)    stock_gatt_notify((c), (h), (p), (l))
 #define CALL_GET_BAT_PCT()              stock_get_battery_pct()
 #define CALL_GET_IMU(ax,ay,az,gx,gy,gz) stock_get_imu((ax),(ay),(az),(gx),(gy),(gz))
@@ -122,7 +130,8 @@ static void sw1_fill_common_state(uint8_t out[SW1_BODY_LEN]) {
     s->bat_level = pct;
 
     out[0] = s->report_timer++;
-    out[1] = sw1_bat_conn_byte(pct);
+    /* Wired USB: charging (0x10) + "Switch/USB powered" connection bit (0x01), as a real Pro sends 0x91. */
+    out[1] = (uint8_t)(sw1_bat_conn_byte(pct) | (SW1_USB_ACTIVE() ? 0x11u : 0x00u));
     out[2] = 0u;
     out[3] = 0u;
     out[4] = 0u;
@@ -270,14 +279,23 @@ static void sw1_apply_rumble(const uint8_t rumble[8], uint8_t allow_stop) {
  * Subcommand replies (Input 0x21) & retry FIFO
  * ========================================================================= */
 
+/* Send a 0x21 / 0x30 body over wired USB EP4 (Report ID + 63 bytes) or BLE notify (48 bytes).
+ * Returns 0 on success like stock_gatt_notify. */
+static int sw1_send(uint8_t report_id, uint16_t att_h, const uint8_t *body) {
+    if (SW1_USB_ACTIVE()) {
+        return CALL_USB_SEND(body, SW1_USB_BODY_LEN, report_id) ? 0 : -1;
+    }
+    return CALL_GATT_NOTIFY(BLS_CONN_HANDLE, att_h, body, SW1_BODY_LEN);
+}
+
 static int sw1_send_reply_now(const sw1_pending_rsp_t *r) {
     s2_state_t *s = S2_STATE;
-    if ((s->cccd_in21[0] & 0x01u) == 0u) {
+    if (!SW1_USB_ACTIVE() && (s->cccd_in21[0] & 0x01u) == 0u) {
         return -1;
     }
 
-    uint8_t out[SW1_BODY_LEN];
-    for (unsigned i = 0; i < SW1_BODY_LEN; i++) {
+    uint8_t out[SW1_USB_BODY_LEN];
+    for (unsigned i = 0; i < SW1_USB_BODY_LEN; i++) {
         out[i] = 0u;
     }
     sw1_fill_common_state(out);
@@ -322,7 +340,7 @@ static int sw1_send_reply_now(const sw1_pending_rsp_t *r) {
     }
 
     out[12] = ack;
-    return CALL_GATT_NOTIFY(BLS_CONN_HANDLE, SW1_H_IN21, out, SW1_BODY_LEN);
+    return sw1_send(0x21u, SW1_H_IN21, out);
 }
 
 void sw1_flush_pending_replies(void) {
@@ -394,31 +412,33 @@ static int sw1_read_att_write(void *p, const uint8_t **val_out, uint16_t *len_ou
     return 1;
 }
 
-int sw1_out01_write_cb(void *p) {
+/* Output 0x01 / 0x10 body without Report ID: [0] packet counter, [1..8] rumble,
+ * [9] subcommand, [10..] arguments (0x01 only). Shared by BLE and wired USB. */
+static void sw1_handle_output(const uint8_t *val, uint16_t len, uint8_t with_subcmd) {
+    if (len >= 9u) {
+        sw1_apply_rumble(&val[1], (uint8_t)!with_subcmd);
+    }
+    if (with_subcmd && len >= 10u) {
+        sw1_handle_subcmd(val[9], &val[10], (uint16_t)(len - 10u));
+    }
+}
+
+__attribute__((noinline))
+static int sw1_att_output(void *p, uint8_t with_subcmd) {
     const uint8_t *val;
     uint16_t len;
-    if (!sw1_read_att_write(p, &val, &len)) {
-        return 0;
-    }
-    if (len >= 9u) {
-        sw1_apply_rumble(&val[1], 0u);
-    }
-    if (len >= 10u) {
-        sw1_handle_subcmd(val[9], &val[10], (uint16_t)(len - 10u));
+    if (sw1_read_att_write(p, &val, &len)) {
+        sw1_handle_output(val, len, with_subcmd);
     }
     return 0;
 }
 
+int sw1_out01_write_cb(void *p) {
+    return sw1_att_output(p, 1u);
+}
+
 int sw1_out10_write_cb(void *p) {
-    const uint8_t *val;
-    uint16_t len;
-    if (!sw1_read_att_write(p, &val, &len)) {
-        return 0;
-    }
-    if (len >= 9u) {
-        sw1_apply_rumble(&val[1], 1u);
-    }
-    return 0;
+    return sw1_att_output(p, 0u);
 }
 
 /* =========================================================================
@@ -522,15 +542,21 @@ int sw1_send_input_report(void) {
         sw1_flush_pending_replies();
     }
 
-    if (s->input_mode == 0x3fu) {
+    if (SW1_USB_ACTIVE()) {
+        /* Wired USB only streams full 0x30 reports, and only after 0x80 0x04. */
+        if (!s->usb_stream) {
+            return 0;
+        }
+    } else if (s->input_mode == 0x3fu) {
         return sw1_send_simple_report();
-    }
-
-    if ((s->cccd_in30[0] & 0x01u) == 0u) {
+    } else if ((s->cccd_in30[0] & 0x01u) == 0u) {
         return 0;
     }
 
-    uint8_t rep[SW1_BODY_LEN];
+    uint8_t rep[SW1_USB_BODY_LEN];
+    for (unsigned i = SW1_BODY_LEN; i < SW1_USB_BODY_LEN; i++) {
+        rep[i] = 0u;
+    }
     sw1_fill_common_state(rep);
 
     if (s->imu_enabled) {
@@ -551,7 +577,7 @@ int sw1_send_input_report(void) {
         }
     }
 
-    return CALL_GATT_NOTIFY(BLS_CONN_HANDLE, SW1_H_IN30, rep, SW1_BODY_LEN);
+    return sw1_send(0x30u, SW1_H_IN30, rep);
 }
 
 /* =========================================================================
@@ -605,6 +631,183 @@ void sw1_on_ble_disconnect(void) {
     }
     sw1_reset_session_state(s);
 }
+
+/* =========================================================================
+ * Wired USB Switch 1 Pro Controller (057e:2009), Hold Y while plugging in USB
+ *
+ * Reuses stock EP4 IN / EP5 OUT (the wired D-Input endpoints). Host OUT reports:
+ *   0x80 <cmd>  USB command: 01 status+MAC, 02 handshake, 03 baud -> 0x81 <cmd> reply;
+ *               04 = HID only, start 0x30 streaming; 05 = stop streaming
+ *   0x01 / 0x10 rumble (+ subcommand) exactly as over Bluetooth -> 0x21 replies
+ * ========================================================================= */
+
+#define SW1_USB_REPORT_TICKS 125u /* 8 ms in (REG_SYSTEM_TICK >> 10) units (15625 Hz) */
+
+/* Called when the Hold-Y latch selects wired Switch mode, before enumeration. */
+void sw1_usb_begin(void) {
+    s2_state_t *s = S2_STATE;
+    uint8_t *p = (uint8_t *)s;
+    for (unsigned i = 0; i < S2_STATE_BYTES; i++) {
+        p[i] = 0u;
+    }
+    s->input_mode = 0x30u;
+    s->vib_enabled = 1u;
+    s->last_bat_pct = 0xffu;
+}
+
+static int sw1_usb_send81(uint8_t cmd) {
+    uint8_t r[SW1_USB_BODY_LEN];
+    for (unsigned i = 0; i < SW1_USB_BODY_LEN; i++) {
+        r[i] = 0u;
+    }
+    r[0] = cmd;
+    if (cmd == 0x01u) {       /* 81 01 00 03 <MAC>: Pro Controller + BD_ADDR */
+        r[2] = 0x03u;
+        uint8_t mac[6];
+        sw1_get_local_bdaddr(mac);
+        for (unsigned i = 0; i < 6u; i++) {
+            r[3u + i] = mac[5u - i];
+        }
+    }
+    return CALL_USB_SEND(r, SW1_USB_BODY_LEN, 0x81u);
+}
+
+/* Called from the EP5 OUT hook with buf[0] = Report ID. */
+void sw1_usb_out(const uint8_t *buf, uint32_t len) {
+    s2_state_t *s = S2_STATE;
+    if (len < 2u || len > 64u) {
+        return;
+    }
+    uint8_t id = buf[0];
+    if (id == 0x80u) {
+        uint8_t cmd = buf[1];
+        if (cmd == 0x04u || cmd == 0x05u) {
+            s->usb_stream = (uint8_t)(cmd == 0x04u);
+        } else if (cmd >= 0x01u && cmd <= 0x03u && !sw1_usb_send81(cmd)) {
+            s->usb_pend81 = cmd; /* EP4 busy: retry from sw1_usb_poll */
+        }
+    } else if (id == 0x01u || id == 0x10u) {
+        sw1_handle_output(&buf[1], (uint16_t)(len - 1u), (uint8_t)(id == 0x01u));
+    }
+}
+
+/* Called from the USB poll hook while wired Switch mode is latched. */
+void sw1_usb_poll(void) {
+    s2_state_t *s = S2_STATE;
+    if (!SW1_USB_ACTIVE()) {
+        return;
+    }
+    if (s->usb_pend81 != 0u) {
+        if (!sw1_usb_send81(s->usb_pend81)) {
+            return;
+        }
+        s->usb_pend81 = 0u;
+    }
+    if (s->q_count > 0u) {
+        sw1_flush_pending_replies();
+    }
+    uint16_t now = (uint16_t)(CALL_SYSTEM_TICK() >> 10);
+    if ((uint16_t)(now - s->usb_last_tick) >= SW1_USB_REPORT_TICKS &&
+        s->usb_stream && sw1_send_input_report() == 0) {
+        s->usb_last_tick = now;
+    }
+}
+
+const uint8_t sw1_usb_dev_desc[18] = {
+    0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00,
+    0x08,                   /* EP0 max packet: stock Telink control endpoint size */
+    0x7e, 0x05, 0x09, 0x20, /* 057e:2009 */
+    0x00, 0x02,             /* bcdDevice 2.00 */
+    0x01, 0x02, 0x03, 0x01,
+};
+
+const uint8_t sw1_usb_cfg_desc[41] = {
+    0x09, 0x02, 0x29, 0x00, 0x01, 0x01, 0x00, 0xa0, 0xfa,
+    0x09, 0x04, 0x00, 0x00, 0x02, 0x03, 0x00, 0x00, 0x00,
+    0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0xcb, 0x00, /* 203-byte report descriptor */
+    0x07, 0x05, 0x84, 0x03, 0x40, 0x00, 0x08,             /* EP4 IN interrupt, 64 B, 8 ms */
+    0x07, 0x05, 0x05, 0x03, 0x40, 0x00, 0x08,             /* EP5 OUT interrupt, 64 B, 8 ms */
+};
+
+/* Pro Controller report descriptor: IN 0x30 (buttons/hat/4 axes), 0x21, 0x81;
+ * OUT 0x01, 0x10, 0x80, 0x82 (63 data bytes each). */
+const uint8_t sw1_usb_report_desc[203] = {
+    0x05, 0x01, 0x15, 0x00, 0x09, 0x04, 0xa1, 0x01, 0x85, 0x30, 0x05, 0x01, 0x05, 0x09, 0x19, 0x01,
+    0x29, 0x0a, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x0a, 0x55, 0x00, 0x65, 0x00, 0x81, 0x02,
+    0x05, 0x09, 0x19, 0x0b, 0x29, 0x0e, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x04, 0x81, 0x02,
+    0x75, 0x01, 0x95, 0x02, 0x81, 0x03, 0x0b, 0x01, 0x00, 0x01, 0x00, 0xa1, 0x00, 0x0b, 0x30, 0x00,
+    0x01, 0x00, 0x0b, 0x31, 0x00, 0x01, 0x00, 0x0b, 0x32, 0x00, 0x01, 0x00, 0x0b, 0x35, 0x00, 0x01,
+    0x00, 0x15, 0x00, 0x27, 0xff, 0xff, 0x00, 0x00, 0x75, 0x10, 0x95, 0x04, 0x81, 0x02, 0xc0, 0x0b,
+    0x39, 0x00, 0x01, 0x00, 0x15, 0x00, 0x25, 0x07, 0x35, 0x00, 0x46, 0x3b, 0x01, 0x65, 0x14, 0x75,
+    0x04, 0x95, 0x01, 0x81, 0x02, 0x05, 0x09, 0x19, 0x0f, 0x29, 0x12, 0x15, 0x00, 0x25, 0x01, 0x75,
+    0x01, 0x95, 0x04, 0x81, 0x02, 0x75, 0x08, 0x95, 0x34, 0x81, 0x03, 0x06, 0x00, 0xff, 0x85, 0x21,
+    0x09, 0x01, 0x75, 0x08, 0x95, 0x3f, 0x81, 0x03, 0x85, 0x81, 0x09, 0x02, 0x75, 0x08, 0x95, 0x3f,
+    0x81, 0x03, 0x85, 0x01, 0x09, 0x03, 0x75, 0x08, 0x95, 0x3f, 0x91, 0x83, 0x85, 0x10, 0x09, 0x04,
+    0x75, 0x08, 0x95, 0x3f, 0x91, 0x83, 0x85, 0x80, 0x09, 0x05, 0x75, 0x08, 0x95, 0x3f, 0x91, 0x83,
+    0x85, 0x82, 0x09, 0x06, 0x75, 0x08, 0x95, 0x3f, 0x91, 0x83, 0xc0,
+};
+
+#ifndef HOST_TEST
+/* "Nintendo Co., Ltd." and "Pro Controller" (UTF-16LE string descriptors 1 and 2). */
+static const uint8_t kSw1UsbMfr[38] = {
+    38, 0x03, 'N',0, 'i',0, 'n',0, 't',0, 'e',0, 'n',0, 'd',0, 'o',0, ' ',0,
+    'C',0, 'o',0, '.',0, ',',0, ' ',0, 'L',0, 't',0, 'd',0, '.',0,
+};
+static const uint8_t kSw1UsbProduct[30] = {
+    30, 0x03, 'P',0, 'r',0, 'o',0, ' ',0, 'C',0, 'o',0, 'n',0, 't',0, 'r',0,
+    'o',0, 'l',0, 'l',0, 'e',0, 'r',0,
+};
+
+/* Stock GET_DESCRIPTOR getters: r0 = uint16_t *len_out, returns descriptor pointer. */
+extern const uint8_t *stock_usb_dev_desc(uint16_t *len);
+extern const uint8_t *stock_usb_cfg_desc(uint16_t *len);
+extern const uint8_t *stock_usb_hid_desc(uint16_t *len);
+extern const uint8_t *stock_usb_report_desc(uint16_t *len, uint8_t iface);
+extern const uint8_t *stock_usb_str_mfr(uint16_t *len);
+extern const uint8_t *stock_usb_str_product(uint16_t *len);
+
+#define SW1_USB_LATCHED() (*(volatile uint8_t *)0x0084651bu == USB_MODE_SWITCH)
+
+/* Index passed in r2 by the 4-byte hooks.s stubs (one per stock getter call site). */
+enum {
+    SW1_DESC_CFG = 0, SW1_DESC_DEV, SW1_DESC_MFR, SW1_DESC_PRODUCT, SW1_DESC_HID, SW1_DESC_REPORT,
+};
+
+static const struct {
+    const uint8_t *desc;
+    uint8_t len;
+} kSw1UsbDesc[6] = {
+    { sw1_usb_cfg_desc,          41u  },
+    { sw1_usb_dev_desc,          18u  },
+    { kSw1UsbMfr,                38u  },
+    { kSw1UsbProduct,            30u  },
+    { &sw1_usb_cfg_desc[18],     9u   }, /* interface GET_DESCRIPTOR(HID) */
+    { sw1_usb_report_desc,       203u },
+};
+
+/* Shared GET_DESCRIPTOR hook. Stubs at 0x13700 (config), 0x13714 (device),
+ * 0x1372c / 0x13738 (strings 1 and 2), 0x13786 (HID) and 0x13796 (report) set
+ * r2 = index and branch here; r0 = uint16_t *len_out, r1 = interface (report only).
+ * Placed in .cave.usbdesc right before the stubs so their 11-bit `tj` reaches it. */
+__attribute__((section(".cave.usbdesc"), noinline, used))
+const uint8_t *sw1_usb_desc_hook(uint16_t *len, uint32_t iface, uint32_t idx) {
+    if (!SW1_USB_LATCHED()) {
+        if (idx == SW1_DESC_CFG)     return stock_usb_cfg_desc(len);
+        if (idx == SW1_DESC_DEV)     return stock_usb_dev_desc(len);
+        if (idx == SW1_DESC_MFR)     return stock_usb_str_mfr(len);
+        if (idx == SW1_DESC_PRODUCT) return stock_usb_str_product(len);
+        if (idx == SW1_DESC_HID)     return stock_usb_hid_desc(len);
+        return stock_usb_report_desc(len, (uint8_t)iface);
+    }
+    if (idx == SW1_DESC_REPORT) {
+        /* Like stock D-Input, fetching the report descriptor marks the link ready for EP4 IN. */
+        *(volatile uint8_t *)0x00846519u = 2u;
+        *(volatile uint8_t *)0x0084651au = 2u;
+    }
+    *len = kSw1UsbDesc[idx].len;
+    return kSw1UsbDesc[idx].desc;
+}
+#endif /* !HOST_TEST */
 
 /* =========================================================================
  * Dual-sector flash persistence (S2BD v6 layout, preserves existing slots)

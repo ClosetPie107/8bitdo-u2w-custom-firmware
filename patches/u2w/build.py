@@ -34,6 +34,12 @@ ELITE_HOOK_STOCK = {
     ".hook_usb_vbus": "03 90 27 9a",
     ".hook_elite_notify": "0a 90 36 9a",
     ".hook_usb_out": "fd 97 c7 99",
+    ".hook_usb_cfg_desc": "fd 97 92 9a",
+    ".hook_usb_dev_desc": "fd 97 d6 9a",
+    ".hook_usb_str_mfr": "fd 97 06 9b",
+    ".hook_usb_str_product": "fd 97 06 9b",
+    ".hook_usb_hid_desc": "fd 97 61 9a",
+    ".hook_usb_report_desc": "fd 97 6b 9a",
     ".elite_name_ptr": "68 b4 01 00",
     ".elite_pnp_ptr": "4c b5 01 00",
     ".elite_rumble_ptr": "35 d5 00 00",
@@ -84,6 +90,13 @@ STOCK_SYMS = {
     "stock_usb_vbus_poll": 0x10E14,
     "stock_usb_out": 0x10EA0,
     "stock_usb_ep4_send": 0x10EF8,
+    "stock_uart_request": 0x1045C,
+    "stock_usb_cfg_desc": 0x10C28,
+    "stock_usb_hid_desc": 0x10C4C,
+    "stock_usb_report_desc": 0x10C70,
+    "stock_usb_dev_desc": 0x10CC4,
+    "stock_usb_str_mfr": 0x10D3C,
+    "stock_usb_str_product": 0x10D48,
     "stock_aes_ll_encrypt": 0x1B058,
 }
 
@@ -146,11 +159,17 @@ def main() -> int:
     wired_dinput_secs = {
         ".hook_usb_init", ".hook_usb_poll", ".hook_usb_vbus", ".hook_usb_out", ".wired_dinput_desc",
     }
+    wired_switch_secs = {
+        ".hook_usb_cfg_desc", ".hook_usb_dev_desc", ".hook_usb_str_mfr",
+        ".hook_usb_str_product", ".hook_usb_hid_desc", ".hook_usb_report_desc",
+    }
     sections = (
-        [s for s in PATCH_SECTIONS if s[0] not in wired_dinput_secs]
+        [s for s in PATCH_SECTIONS if s[0] not in wired_dinput_secs | wired_switch_secs]
         if args.bond_diagnostics
         else [s for s in PATCH_SECTIONS if s[0] != ".hook_profile_leds"]
     )
+    if args.variant != "switch1":
+        sections = [s for s in sections if s[0] not in wired_switch_secs]
     tc32_bin = find_tc32_bin()
 
     build.mkdir(parents=True, exist_ok=True)
