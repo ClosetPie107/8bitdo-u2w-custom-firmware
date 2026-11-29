@@ -200,46 +200,6 @@ static const uint8_t kControllerKeyB1[16] = {
     0xba, 0x2b, 0x63, 0x25, 0xc4, 0x1a, 0x5f, 0x10,
 };
 
-static int s2_send_response_now(
-    uint8_t via_vib_cmd,
-    uint8_t cmd,
-    uint8_t transport,
-    uint8_t sub,
-    const uint8_t *payload,
-    uint8_t payload_len
-) {
-    /* Max response: 14 (prefix) + 8 (hdr) + 72 (8 + 64B flash read) = 94 bytes */
-    uint8_t out[104];
-    uint8_t pos = 0;
-
-    if (payload_len > 80u) {
-        payload_len = 80u;
-    }
-    if (via_vib_cmd) {
-        for (int i = 0; i < 14; i++) {
-            out[pos++] = 0x00u;
-        }
-    }
-    out[pos++] = cmd;
-    out[pos++] = 0x01u; /* DIR_DEVICE_TO_HOST */
-    out[pos++] = transport;
-    out[pos++] = sub;
-    out[pos++] = 0x10u; /* RSP_BYTE4_BT */
-    out[pos++] = 0x78u; /* RSP_BYTE5_BT */
-    out[pos++] = 0x00u;
-    out[pos++] = 0x00u;
-    for (uint8_t i = 0; i < payload_len; i++) {
-        out[pos++] = payload[i];
-    }
-
-    uint16_t handle = via_vib_cmd ? S2_H_CMD_RESP2 : S2_H_CMD_RESP1;
-    int rc = CALL_GATT_NOTIFY(BLS_CONN_HANDLE, handle, out, (int)pos);
-    if (rc == 0 && cmd == 0x15u && sub == 0x03u && (S2_STATE->have_ltk & S2_BOND_DIRTY)) {
-        S2_STATE->have_ltk |= S2_BOND_READY;
-    }
-    return rc;
-}
-
 enum {
     S2_CONST_EMPTY   = 0u,
     S2_CONST_OK1     = 1u,
@@ -253,38 +213,103 @@ enum {
     S2_CONST_NFC     = 9u,
 };
 
+/* Reply kinds; values are stored in pending_rsp_valid / pending_q.valid. */
+enum {
+    S2_RSP_INLINE = 1u, /* data = payload bytes (<= 17 when queued) */
+    S2_RSP_FLASH  = 2u, /* data = [rlen, addr0..3] */
+    S2_RSP_CONST  = 3u, /* data = [const_id] */
+};
+
 static const uint8_t *s2_const_payload(uint8_t id, uint8_t *len_out) {
-    static const uint8_t kOk1[1]   = { 0x01u };
-    static const uint8_t kZ24[24]  = { 0 };
-    static const uint8_t k11_01[4] = { 0x01, 0x00, 0x00, 0x00 };
-    static const uint8_t k11_03[29] = {
+    /* All constant payloads, overlapped where their bytes coincide. */
+    static const uint8_t kBlob[76] = {
+        /*  0: OK1 / 11_01 */ 0x01,
+        /*  1: zeros (Z1/Z4/Z24), last two also start 18_01 */
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        /* 25: 18_01 tail */ 0x40,0xf0,0x00,0x00,0x60,0x00,
+        /* 31: 11_03 */
         0x01,0x20,0x03,0x00,0x00,0x0a,0xe8,0x1c,0x3b,0x79,0x7d,0x8b,0x3a,0x0a,0xe8,
         0x9c,0x42,0x58,0xa0,0x0b,0x42,0x0a,0xe8,0x9c,0x41,0x58,0xa0,0x0b,0x41,
+        /* 60: FW_INFO */
+        0x02,0x01,0x04,0x02,0x0c,0x00,0x00,0x00,0x00,0x02,0x03,0x00,
+        /* 72: NFC */ 0x61,0x12,0x50,0x0d,
     };
-    static const uint8_t k18_01[8] = { 0x00,0x00,0x40,0xf0,0x00,0x00,0x60,0x00 };
-    static const uint8_t kFw[12]   = {
-        0x02, 0x01, 0x04, 0x02, 0x0c, 0x00,
-        0x00, 0x00, 0x00, 0x02, 0x03, 0x00,
-    };
-    static const uint8_t kNfc[4]   = { 0x61, 0x12, 0x50, 0x0d };
-    static const struct {
-        const uint8_t *ptr;
-        uint8_t len;
-    } kTable[10] = {
-        { 0,      0u  }, /* S2_CONST_EMPTY   */
-        { kOk1,   1u  }, /* S2_CONST_OK1     */
-        { kZ24,   1u  }, /* S2_CONST_Z1      */
-        { kZ24,   4u  }, /* S2_CONST_Z4      */
-        { kZ24,   24u }, /* S2_CONST_Z24     */
-        { k11_01, 4u  }, /* S2_CONST_11_01   */
-        { k11_03, 29u }, /* S2_CONST_11_03   */
-        { k18_01, 8u  }, /* S2_CONST_18_01   */
-        { kFw,    12u }, /* S2_CONST_FW_INFO */
-        { kNfc,   4u  }, /* S2_CONST_NFC     */
+    static const uint8_t kTable[10][2] = { /* { offset, length } */
+        { 0u,  0u  }, /* S2_CONST_EMPTY   */
+        { 0u,  1u  }, /* S2_CONST_OK1     */
+        { 1u,  1u  }, /* S2_CONST_Z1      */
+        { 1u,  4u  }, /* S2_CONST_Z4      */
+        { 1u,  24u }, /* S2_CONST_Z24     */
+        { 0u,  4u  }, /* S2_CONST_11_01   */
+        { 31u, 29u }, /* S2_CONST_11_03   */
+        { 23u, 8u  }, /* S2_CONST_18_01   */
+        { 60u, 12u }, /* S2_CONST_FW_INFO */
+        { 72u, 4u  }, /* S2_CONST_NFC     */
     };
     if (id >= 10u) id = 0u;
-    *len_out = kTable[id].len;
-    return kTable[id].ptr;
+    *len_out = kTable[id][1];
+    return &kBlob[kTable[id][0]];
+}
+
+/* Build a reply directly in the notification buffer and send it. */
+static int s2_emit_response(
+    uint8_t kind,
+    uint8_t via_vib_cmd,
+    uint8_t cmd,
+    uint8_t transport,
+    uint8_t sub,
+    const uint8_t *data,
+    uint8_t len
+) {
+    /* Max response: 14 (prefix) + 8 (hdr) + 72 (8 + 64B flash read) = 94 bytes */
+    uint8_t out[96];
+    uint8_t pos = 0;
+
+    if (via_vib_cmd) {
+        while (pos < 14u) {
+            out[pos++] = 0x00u;
+        }
+    }
+    out[pos++] = cmd;
+    out[pos++] = 0x01u; /* DIR_DEVICE_TO_HOST */
+    out[pos++] = transport;
+    out[pos++] = sub;
+    out[pos++] = 0x10u; /* RSP_BYTE4_BT */
+    out[pos++] = 0x78u; /* RSP_BYTE5_BT */
+    out[pos++] = 0x00u;
+    out[pos++] = 0x00u;
+    if (kind == S2_RSP_FLASH) {
+        uint8_t rlen = data[0] > 64u ? 64u : data[0];
+        uint32_t addr = (uint32_t)data[1]
+                      | ((uint32_t)data[2] << 8)
+                      | ((uint32_t)data[3] << 16)
+                      | ((uint32_t)data[4] << 24);
+        out[pos++] = rlen;
+        out[pos++] = 0x00u;
+        out[pos++] = 0x00u;
+        out[pos++] = 0x00u;
+        for (uint8_t i = 1u; i < 5u; i++) {
+            out[pos++] = data[i];
+        }
+        for (uint8_t i = 0; i < rlen; i++) {
+            out[pos++] = sim_flash_byte(addr + i);
+        }
+    } else {
+        if (kind == S2_RSP_CONST) {
+            data = s2_const_payload(data[0], &len);
+        }
+        /* Inline payloads are at most 17 bytes, constants at most 29. */
+        for (uint8_t i = 0; i < len; i++) {
+            out[pos++] = data[i];
+        }
+    }
+
+    uint16_t handle = via_vib_cmd ? S2_H_CMD_RESP2 : S2_H_CMD_RESP1;
+    int rc = CALL_GATT_NOTIFY(BLS_CONN_HANDLE, handle, out, (int)pos);
+    if (rc == 0 && cmd == 0x15u && sub == 0x03u && (S2_STATE->have_ltk & S2_BOND_DIRTY)) {
+        S2_STATE->have_ltk |= S2_BOND_READY;
+    }
+    return rc;
 }
 
 static void s2_set_pending(
@@ -302,136 +327,63 @@ static void s2_set_pending(
     for (uint8_t i = 0; i < len; i++) s->pending_data[i] = data[i];
 }
 
-static void s2_flush_pending_response(void);
-
-static void s2_send_response(
-    uint8_t via_vib_cmd,
-    uint8_t cmd,
-    uint8_t transport,
-    uint8_t sub,
-    const uint8_t *payload,
-    uint8_t payload_len
-) {
-    s2_state_t *s = S2_STATE;
-    if (s->pending_rsp_valid != 0u) {
-        s2_flush_pending_response();
-        if (s->pending_rsp_valid != 0u) {
-            return;
-        }
-    }
-    int rc = s2_send_response_now(via_vib_cmd, cmd, transport, sub, payload, payload_len);
-    if (rc != 0 && payload_len <= sizeof(s->pending_data)) {
-        s2_set_pending(1u, via_vib_cmd, cmd, transport, sub, payload, payload_len);
-    }
-}
-
-static void s2_queue_secondary(
-    uint8_t kind,
-    uint8_t via_vib_cmd,
-    uint8_t cmd,
-    uint8_t transport,
-    uint8_t sub,
-    const uint8_t data[5]
-) {
-    s2_state_t *s = S2_STATE;
-    if (s->pending_q.valid != 0u) {
-        /* Both FIFO slots full: preserve earlier pending replies in order. */
-        return;
-    }
-    s->pending_q.valid = kind;
-    s->pending_q.cmd = cmd;
-    s->pending_q.transport = transport;
-    s->pending_q.sub = sub;
-    s->pending_q.via_vib = via_vib_cmd;
-    for (int i = 0; i < 5; i++) {
-        s->pending_q.data[i] = data[i];
-    }
-}
-
-static void s2_send_const_response(
-    uint8_t via_vib_cmd,
-    uint8_t cmd,
-    uint8_t transport,
-    uint8_t sub,
-    uint8_t const_id
-) {
-    s2_state_t *s = S2_STATE;
-    uint8_t qdata[5] = { const_id, 0u, 0u, 0u, 0u };
-    if (s->pending_rsp_valid != 0u) {
-        s2_flush_pending_response();
-        if (s->pending_rsp_valid != 0u) {
-            s2_queue_secondary(3u, via_vib_cmd, cmd, transport, sub, qdata);
-            return;
-        }
-    }
-    uint8_t plen = 0u;
-    const uint8_t *payload = s2_const_payload(const_id, &plen);
-    if (s2_send_response_now(via_vib_cmd, cmd, transport, sub, payload, plen) != 0) {
-        s2_set_pending(3u, via_vib_cmd, cmd, transport, sub, qdata, 1u);
-    }
-}
-
-static int s2_send_flash_read_now(
-    uint8_t via_vib_cmd,
-    uint8_t transport,
-    uint8_t sub,
-    uint8_t rlen,
-    uint32_t addr
-) {
-    if (rlen > 64u) {
-        rlen = 64u;
-    }
-    uint8_t reply[72];
-    reply[0] = rlen; reply[1] = 0; reply[2] = 0; reply[3] = 0;
-    reply[4] = (uint8_t)(addr & 0xffu);
-    reply[5] = (uint8_t)((addr >> 8) & 0xffu);
-    reply[6] = (uint8_t)((addr >> 16) & 0xffu);
-    reply[7] = (uint8_t)((addr >> 24) & 0xffu);
-    for (uint8_t i = 0; i < rlen; i++) {
-        reply[8u + i] = sim_flash_byte(addr + i);
-    }
-    return s2_send_response_now(via_vib_cmd, 0x02u, transport, sub, reply, (uint8_t)(8u + rlen));
-}
-
 static void s2_flush_pending_response(void) {
     s2_state_t *s = S2_STATE;
     if (s->pending_rsp_valid == 0u) {
         return;
     }
-    uint8_t via_vib = (s->flags & S2_FLAG_PENDING_VIB) != 0u;
-    int rc;
-    if (s->pending_rsp_valid == 2u) {
-        uint8_t rlen = s->pending_data[0];
-        uint32_t addr = (uint32_t)s->pending_data[1]
-                      | ((uint32_t)s->pending_data[2] << 8)
-                      | ((uint32_t)s->pending_data[3] << 16)
-                      | ((uint32_t)s->pending_data[4] << 24);
-        rc = s2_send_flash_read_now(
-            via_vib, s->pending_transport, s->pending_sub, rlen, addr
-        );
-    } else if (s->pending_rsp_valid == 3u) {
-        uint8_t plen = 0u;
-        const uint8_t *payload = s2_const_payload(s->pending_data[0], &plen);
-        rc = s2_send_response_now(
-            via_vib, s->pending_cmd, s->pending_transport,
-            s->pending_sub, payload, plen
-        );
-    } else {
-        rc = s2_send_response_now(
-            via_vib, s->pending_cmd, s->pending_transport,
-            s->pending_sub, s->pending_data, s->pending_len
-        );
+    if (s2_emit_response(
+            s->pending_rsp_valid, (s->flags & S2_FLAG_PENDING_VIB) != 0u,
+            s->pending_cmd, s->pending_transport, s->pending_sub,
+            s->pending_data, s->pending_len) != 0) {
+        return;
     }
-    if (rc == 0) {
-        if (s->pending_q.valid != 0u) {
-            /* Promote second FIFO entry into slot 0 (1 byte for const, 5 bytes for flash read). */
-            s2_set_pending(s->pending_q.valid, s->pending_q.via_vib, s->pending_q.cmd,
-                           s->pending_q.transport, s->pending_q.sub, s->pending_q.data,
-                           s->pending_q.valid == 2u ? 5u : 1u);
-            s->pending_q.valid = 0u;
-        } else {
-            s->pending_rsp_valid = 0u;
+    if (s->pending_q.valid != 0u) {
+        /* Promote second FIFO entry into slot 0 (1 byte for const, 5 bytes for flash read). */
+        s2_set_pending(s->pending_q.valid, s->pending_q.via_vib, s->pending_q.cmd,
+                       s->pending_q.transport, s->pending_q.sub, s->pending_q.data,
+                       s->pending_q.valid == S2_RSP_FLASH ? 5u : 1u);
+        s->pending_q.valid = 0u;
+    } else {
+        s->pending_rsp_valid = 0u;
+    }
+}
+
+/*
+ * Send a reply in FIFO order. A blocked slot 0 is retried first; if it is
+ * still blocked, flash/const replies take the second FIFO slot (dropped when
+ * that is full too) and inline replies are dropped. A reply that fails to
+ * send now is kept in slot 0 for retry.
+ */
+static void s2_send_reply(
+    uint8_t kind,
+    uint8_t via_vib_cmd,
+    uint8_t cmd,
+    uint8_t transport,
+    uint8_t sub,
+    const uint8_t *data,
+    uint8_t len
+) {
+    s2_state_t *s = S2_STATE;
+    if (s->pending_rsp_valid != 0u) {
+        s2_flush_pending_response();
+        if (s->pending_rsp_valid != 0u) {
+            if (kind != S2_RSP_INLINE && s->pending_q.valid == 0u) {
+                s->pending_q.valid = kind;
+                s->pending_q.cmd = cmd;
+                s->pending_q.transport = transport;
+                s->pending_q.sub = sub;
+                s->pending_q.via_vib = via_vib_cmd;
+                for (uint8_t i = 0; i < len; i++) {
+                    s->pending_q.data[i] = data[i];
+                }
+            }
+            return;
         }
+    }
+    if (s2_emit_response(kind, via_vib_cmd, cmd, transport, sub, data, len) != 0
+        && len <= sizeof(s->pending_data)) {
+        s2_set_pending(kind, via_vib_cmd, cmd, transport, sub, data, len);
     }
 }
 
@@ -483,7 +435,7 @@ static void s2_handle_pairing(
         reply[1] = 0x04u;
         reply[2] = 0x01u;
         s2_get_local_bdaddr(&reply[3]);
-        s2_send_response(via_vib_cmd, 0x15u, transport, 0x01u, reply, 9u);
+        s2_send_reply(S2_RSP_INLINE, via_vib_cmd, 0x15u, transport, 0x01u, reply, 9u);
     } else if (sub == 0x04u) { /* EXCHANGE_KEYS */
         if (s->pairing_stage < 1u || len < 17u) {
             s->pairing_stage = 0u;
@@ -499,7 +451,7 @@ static void s2_handle_pairing(
         for (int i = 0; i < 16; i++) {
             reply[1 + i] = kControllerKeyB1[i];
         }
-        s2_send_response(via_vib_cmd, 0x15u, transport, 0x04u, reply, 17u);
+        s2_send_reply(S2_RSP_INLINE, via_vib_cmd, 0x15u, transport, 0x04u, reply, 17u);
     } else if (sub == 0x02u) { /* CONFIRM_LTK */
         if (s->pairing_stage < 2u || len < 17u) {
             s->pairing_stage = 0u;
@@ -524,7 +476,7 @@ static void s2_handle_pairing(
         for (int i = 0; i < 16; i++) reply[1 + i] = ((const uint8_t *)e_le)[15 - i];
 #endif
         s->pairing_stage = 3u;
-        s2_send_response(via_vib_cmd, 0x15u, transport, 0x02u, reply, 17u);
+        s2_send_reply(S2_RSP_INLINE, via_vib_cmd, 0x15u, transport, 0x02u, reply, 17u);
     } else if (sub == 0x03u) { /* FINALISE */
         if (s->pairing_stage < 3u) {
             return;
@@ -543,7 +495,8 @@ static void s2_handle_pairing(
         s->pairing_stage = 0u;
         s->scratch.imu.valid = 0u;
 
-        s2_send_const_response(via_vib_cmd, 0x15u, transport, 0x03u, S2_CONST_OK1);
+        static const uint8_t kOk1Id = S2_CONST_OK1;
+        s2_send_reply(S2_RSP_CONST, via_vib_cmd, 0x15u, transport, 0x03u, &kOk1Id, 1u);
     }
 }
 
@@ -654,45 +607,26 @@ void s2_handle_command_bytes(uint8_t via_vib_cmd, const uint8_t *data, uint16_t 
         return;
     }
 
+    /* Every reply is one constant payload except a well-formed flash read. */
+    uint8_t kind = S2_RSP_CONST;
+    uint8_t desc[5];
+    uint8_t id = S2_CONST_EMPTY;
     if (cmd == 0x02u) { /* FLASH_READ */
-        if (plen < 8u) {
-            s2_send_const_response(via_vib_cmd, cmd, transport, sub, S2_CONST_EMPTY);
-            return;
-        }
-        uint8_t rlen = payload[0];
-        if (rlen > 64u) {
-            rlen = 64u;
-        }
-        uint32_t addr = (uint32_t)payload[4]
-                      | ((uint32_t)payload[5] << 8)
-                      | ((uint32_t)payload[6] << 16)
-                      | ((uint32_t)payload[7] << 24);
-        uint8_t qdata[5] = { rlen, payload[4], payload[5], payload[6], payload[7] };
-        if (s->pending_rsp_valid != 0u) {
-            s2_flush_pending_response();
-            if (s->pending_rsp_valid != 0u) {
-                s2_queue_secondary(2u, via_vib_cmd, 0x02u, transport, sub, qdata);
-                return;
+        if (plen >= 8u) {
+            kind = S2_RSP_FLASH;
+            desc[0] = payload[0] > 64u ? 64u : payload[0];
+            for (uint8_t i = 1u; i < 5u; i++) {
+                desc[i] = payload[3u + i];
             }
         }
-        if (s2_send_flash_read_now(via_vib_cmd, transport, sub, rlen, addr) != 0) {
-            /* Queue compact flash-read descriptor for retry. */
-            s2_set_pending(2u, via_vib_cmd, 0x02u, transport, sub, qdata, 5u);
-        }
     } else if (cmd == 0x07u) {
-        s2_send_const_response(via_vib_cmd, cmd, transport, sub, S2_CONST_Z1);
+        id = S2_CONST_Z1;
     } else if (cmd == 0x16u) {
-        s2_send_const_response(via_vib_cmd, cmd, transport, sub, S2_CONST_Z24);
+        id = S2_CONST_Z24;
     } else if (cmd == 0x11u) {
-        s2_send_const_response(
-            via_vib_cmd, cmd, transport, sub,
-            sub == 0x01u ? S2_CONST_11_01 : S2_CONST_11_03
-        );
+        id = sub == 0x01u ? S2_CONST_11_01 : S2_CONST_11_03;
     } else if (cmd == 0x18u) {
-        s2_send_const_response(
-            via_vib_cmd, cmd, transport, sub,
-            sub == 0x01u ? S2_CONST_18_01 : S2_CONST_EMPTY
-        );
+        if (sub == 0x01u) id = S2_CONST_18_01;
     } else if (cmd == 0x0cu) { /* FEATURE_SELECT */
         if (plen >= 1u) {
             if (sub == 0x02u) {
@@ -705,15 +639,18 @@ void s2_handle_command_bytes(uint8_t via_vib_cmd, const uint8_t *data, uint16_t 
             }
         }
         if ((s->enabled_features & S2_FEATURE_RUMBLE) == 0u) s2_stop_rumble();
-        s2_send_const_response(via_vib_cmd, cmd, transport, sub, S2_CONST_Z4);
+        id = S2_CONST_Z4;
     } else if (cmd == 0x10u) { /* FIRMWARE_INFO (FW 2.1.4 | Pro2 0x02 | BT 12.0.0 | DSP 2.3.0) */
-        s2_send_const_response(via_vib_cmd, cmd, transport, sub, S2_CONST_FW_INFO);
+        id = S2_CONST_FW_INFO;
     } else if (cmd == 0x01u && sub == 0x0cu) { /* NFC init probe */
-        s2_send_const_response(via_vib_cmd, cmd, transport, sub, S2_CONST_NFC);
-    } else {
-        if (cmd == 0x0au) s2_handle_vibration_cmd(sub, payload, plen);
-        s2_send_const_response(via_vib_cmd, cmd, transport, sub, S2_CONST_EMPTY);
+        id = S2_CONST_NFC;
+    } else if (cmd == 0x0au) {
+        s2_handle_vibration_cmd(sub, payload, plen);
     }
+    if (kind == S2_RSP_CONST) {
+        desc[0] = id;
+    }
+    s2_send_reply(kind, via_vib_cmd, cmd, transport, sub, desc, kind == S2_RSP_FLASH ? 5u : 1u);
 }
 
 /* Telink GATT write callbacks: p[2..3] = l2capLen (= 3 + val_len), p+9 = value */
