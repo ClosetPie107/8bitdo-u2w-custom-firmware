@@ -50,10 +50,17 @@ Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimat
   | Host | Recommended | Notes |
   | --- | --- | --- |
   | Windows | Xbox mode, default `--xbox windows` | Native XInput (Xbox app / Game Pass games), rumble. For Steam games the Stock 8BitDo mode also works. |
-  | Linux / Steam Deck | Stock 8BitDo mode | Steam Input gets gyro and all 4 extra buttons (see the PnP ID fix above). The Xbox mode also works (`--xbox windows` verified with `hid-microsoft`, rumble and Steam), but without gyro, and neither Xbox identity exposes the paddles as separate buttons on Linux (Steam included); assign them with the **Map** button. |
+  | Linux / Steam Deck | Stock 8BitDo mode, or Xbox mode with `--xbox apple` for separate paddles | Stock mode: Steam Input gets gyro and all 4 extra buttons (see the PnP ID fix above). `--xbox apple`: Steam/SDL show the paddles as P1–P4 once they may read the raw HID device; install [`tools/udev/61-u2w-xbox-elite.rules`](tools/udev/61-u2w-xbox-elite.rules) (Steam's own rules only cover the real Elite 2's `045e:0b22`), see below. The default `--xbox windows` identity also works (`hid-microsoft`, rumble, Steam) but has no paddle fields; assign the paddles with the **Map** button. |
   | macOS / tvOS | Xbox mode, `--xbox apple` | Separate paddles P1–P4 and rumble via GameController. With the default identity it is a standard Xbox controller (no paddles). |
   | iPadOS 15 | Either Xbox identity | Recognized as an Xbox controller; no separate paddles with either identity. |
   | Switch 2 | Switch 2 mode | |
+
+  Linux paddle access for `--xbox apple`:
+  ```bash
+  sudo cp tools/udev/61-u2w-xbox-elite.rules /etc/udev/rules.d/
+  sudo udevadm control --reload && sudo udevadm trigger
+  ```
+  Then reconnect the controller and restart Steam.
 
 - **4 Universal Bluetooth device slots (saved in flash across power cycles):**
   - Each D-pad direction (**Up**, **Down**, **Left**, **Right**) is an independent device slot with its own **BLE mode**, **MAC address**, and **pairing bond** (including isolated Switch 2 bonds so you can even pair multiple Switch 2 consoles).
