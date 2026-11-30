@@ -15,7 +15,7 @@ Unofficial open-source custom firmware patches for **8BitDo Ultimate 2** hardwar
 
 ## Ultimate 2 Wireless Controller (Telink TLSR8258, v1.10)
 
-Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimate 2 Wireless** (`VID 0x2DC8`, `PID 0x6012`, stock firmware **v1.10**), adding native **Nintendo Switch 2 Pro Controller BLE** support, **4 universal Bluetooth device slots**, an experimental **Xbox Elite Series 2 BLE** mode, and **persistent Bluetooth/2.4G mode memory** while keeping stock 8BitDo Bluetooth, 2.4G dongle, and USB modes intact.
+Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimate 2 Wireless** (`VID 0x2DC8`, `PID 0x6012`, stock firmware **v1.10**), adding native **Nintendo Switch 2 Pro Controller BLE** support, **4 universal Bluetooth device slots**, an experimental **Xbox Elite Series 2 BLE** mode, **wired USB Nintendo Switch modes** (Pro Controller 2 on Switch 2, or Switch 1 Pro Controller with the Switch 1 build) with automatic console detection, and **persistent Bluetooth/2.4G/wired mode memory** while keeping stock 8BitDo Bluetooth, 2.4G dongle, and USB modes intact.
 
 > [!WARNING]
 > **Flashing custom firmware carries risk.**
@@ -36,6 +36,10 @@ Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimat
   - **Rear paddles mapped to GL / GR** (Nintendo Pro Controller 2 grip buttons)
   - **Square (Turbo) button mapped to Capture** (screenshots / video clips on Switch 2)
   - **Battery level reporting** and stock front profile LED behavior
+- **Wired USB Nintendo Switch modes (details under **Wired USB** below):**
+  - **Switch 2 build:** wired **Pro Controller 2** (`057e:2069`) with pairing over the cable, HD rumble and 6-axis motion; the wired bond carries over to Bluetooth
+  - **Switch 1 build:** wired **Switch 1 Pro Controller** (`057e:2009`) with rumble and 6-axis IMU, verified on an original Switch and a Switch 2
+  - The last wired mode (XInput / D-Input / Switch) is remembered, and a plain plug-in into a Switch console is detected automatically
 - **Linux / Steam Input Bluetooth PnP ID fix:**
   - Fixes stock v1.10's invalid BLE PnP ID Vendor Source byte (`0x12` → `0x02`) so Linux BlueZ properly exposes `2dc8:6012`, allowing Steam's `udev` rules (`60-steam-input.rules`) to grant `hidraw` access for native Steam Input gyro and all 4 extra buttons (`L4`, `R4`, `PL`, `PR`) over Bluetooth
 - **Experimental Xbox Elite Series 2 BLE mode (`8BitDo Ultimate 2 Xbox`):**
@@ -55,12 +59,13 @@ Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimat
     - `Home + X` → **XInput** (saved)
     - `Home + Y` → **Switch** (saved)
     - `Home` → **Last used** 2.4G mode (defaults to XInput)
-  - **Wired USB (cold boot or hot-plug):**
-    - Plug in normally → **XInput** (`2dc8:310b`, stock)
-    - Hold **`B`** while plugging in USB → **D-Input** (`2dc8:6012`, 34-byte 250 Hz reports with live 6-axis gyro, `L4`/`R4`/`PL`/`PR`, and Report ID `0x05` rumble; automatically resets to XInput on detach)
-    - Hold **`Y`** while plugging in USB → **wired Nintendo Switch controller** (resets to XInput on detach):
-      - **Switch 2 build:** **Pro Controller 2** (`057e:2069`). The console pairs over the cable just like with a real Pro Controller 2: buttons, sticks, HD rumble and 6-axis motion (30-byte compact motion at 250 Hz). After unplugging, the controller reconnects to that Switch 2 over Bluetooth without re-pairing. *A wired pairing stores its bond in the Switch 2 Bluetooth slot, replacing any bond there from a different Switch 2.*
-      - **Switch 1 build:** **Switch 1 Pro Controller** (`057e:2009`, USB handshake, 0x30 full reports with 6-axis IMU and rumble). Verified on a Switch 2 console and with Linux `hid-nintendo` / Steam.
+  - **Wired USB (cold boot or hot-plug):** the controller **remembers the last wired mode** you picked and uses it on a plain plug-in (default XInput).
+    - Hold **`X`** while plugging in USB → **XInput** (`2dc8:310b`, stock), saved
+    - Hold **`B`** while plugging in USB → **D-Input** (`2dc8:6012`, 34-byte 250 Hz reports with live 6-axis gyro, `L4`/`R4`/`PL`/`PR`, and Report ID `0x05` rumble), saved
+    - Hold **`Y`** while plugging in USB → **wired Nintendo Switch controller**, saved:
+      - **Switch 2 build:** **Pro Controller 2** (`057e:2069`). The console pairs over the cable just like with a real Pro Controller 2: buttons, sticks, HD rumble and 6-axis motion (30-byte compact motion at 250 Hz). Works with the rear switch on BT or 2.4G. After unplugging, the controller reconnects to that Switch 2 over Bluetooth without re-pairing, using the last-used Switch 2 Bluetooth slot. *A wired pairing stores its bond in that Switch 2 Bluetooth slot, replacing any bond there from a different Switch 2.* Switch 2 consoles only; use the Switch 1 build for an original Switch.
+      - **Switch 1 build:** **Switch 1 Pro Controller** (`057e:2009`, USB handshake, 0x30 full reports with 6-axis IMU and rumble). Verified on an original Switch, a Switch 2, and with Linux `hid-nintendo` / Steam.
+    - **Automatic console detection:** with XInput saved, a plain plug-in starts as XInput and waits about 1 s for the host to talk to it (a PC XInput driver sends an LED command). If nothing arrives, it re-enumerates as the build's Switch controller for about 3 s, alternating up to 10 times before settling on XInput. Plugging into a Switch therefore just works without holding anything. On hosts without an XInput driver (e.g. macOS) this can cause a few seconds of reconnects; pick D-Input (`B`) there, which is never probed.
     - Wired gyro works with the rear switch in **either position** (BT or 2.4G).
 - **Optional Switch 1 Pro BLE HOGP build (`dist/u2w-v1.10-switch1.patch.json`):**
   - Replaces the Switch 2 BLE slot mode (`Home + Y` / `Right`) with a **Switch 1 Pro Controller BLE HOGP (`057e:2009`)** emulation for macOS / PC / Linux hosts that expect Switch 1 Pro over BLE (keeps Stock 8BitDo, Xbox Elite BLE, 4 universal slots, and wired D-Input).
