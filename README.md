@@ -50,7 +50,7 @@ Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimat
   | Host | Recommended | Notes |
   | --- | --- | --- |
   | Windows | Xbox mode, default `--xbox windows` | Native XInput (Xbox app / Game Pass games), rumble. For Steam games the Stock 8BitDo mode also works. |
-  | Linux / Steam Deck | Stock 8BitDo mode | Steam Input gets gyro and all 4 extra buttons (see the PnP ID fix above). The Xbox mode also works (`--xbox windows` verified with `hid-microsoft`, rumble and Steam), without gyro. |
+  | Linux / Steam Deck | Stock 8BitDo mode | Steam Input gets gyro and all 4 extra buttons (see the PnP ID fix above). The Xbox mode also works (`--xbox windows` verified with `hid-microsoft`, rumble and Steam), but without gyro, and neither Xbox identity exposes the paddles as separate buttons on Linux (Steam included); assign them with the **Map** button. |
   | macOS / tvOS | Xbox mode, `--xbox apple` | Separate paddles P1–P4 and rumble via GameController. With the default identity it is a standard Xbox controller (no paddles). |
   | iPadOS 15 | Either Xbox identity | Recognized as an Xbox controller; no separate paddles with either identity. |
   | Switch 2 | Switch 2 mode | |
