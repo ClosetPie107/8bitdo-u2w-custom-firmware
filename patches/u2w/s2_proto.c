@@ -790,7 +790,7 @@ void s2_on_ble_connect(void) {
  *   38:     slot_modes (2 bits/slot)
  *   39:     s2_bond_mask (bits 0..3)
  *   40:     last_mode_slots (2 bits/mode)
- *   41:     0 (reserved)
+ *   41:     wired USB mode (bits 0..1: 0 XInput, 1 D-Input, 2 Switch; older builds write 0)
  *   42..63: Switch 2 bond for slot 0 (Up)
  *   64..85: Switch 2 bond for slot 1 (Down)
  *   86..107:Switch 2 bond for slot 2 (Left) */
@@ -802,6 +802,7 @@ void s2_on_ble_connect(void) {
 #define S2_SLOT_MODES_OFF 38u
 #define S2_BOND_MASK_OFF 39u
 #define S2_LAST_SLOTS_OFF 40u
+#define S2_WIRED_OFF 41u
 
 static unsigned s2_rec_mac_count(uint8_t version) {
     return version == 4u ? 5u : (version >= 5u ? S2_MAC_GEN_COUNT : 0u);
@@ -951,12 +952,14 @@ static void s2_rec_decode(const uint8_t *rec, int has_rec, s2_bt_boot_t *b) {
     uint8_t slot_modes = S2_DEFAULT_SLOT_MODES;
     uint8_t bond_mask = 0u;
     uint8_t last_slots = S2_DEFAULT_LAST_MODE_SLOTS;
+    uint8_t wired = 0u;
 
     if (has_rec) {
         if (rec[26] >= 6u) {
             slot_modes = rec[S2_SLOT_MODES_OFF];
             bond_mask = rec[S2_BOND_MASK_OFF] & 0x0fu;
             last_slots = rec[S2_LAST_SLOTS_OFF];
+            wired = rec[S2_WIRED_OFF] & 3u;
         } else {
             if (s2_rec_has_bond(rec)) bond_mask = (1u << 3);
             uint8_t bt_mode = flags & (S2_CFG_BT_STOCK | S2_CFG_BT_ELITE);
@@ -978,6 +981,7 @@ static void s2_rec_decode(const uint8_t *rec, int has_rec, s2_bt_boot_t *b) {
     b->slot_modes = slot_modes;
     b->s2_bond_mask = bond_mask;
     b->last_mode_slots = last_slots;
+    b->wired = wired;
     b->slot = (uint8_t)((flags & S2_CFG_BT_SLOT_MASK) >> S2_CFG_BT_SLOT_SHIFT);
     b->mode = s2_slot_mode_get(slot_modes, b->slot);
     b->mac_gen = has_rec ? s2_rec_mac_gen(rec, b->slot) : 0u;
@@ -1051,6 +1055,7 @@ static int s2_record_commit(uint32_t latest, const uint8_t *cur, uint8_t rec[S2_
     rec[S2_SLOT_MODES_OFF] = b->slot_modes;
     rec[S2_BOND_MASK_OFF] = b->s2_bond_mask & 0x0fu;
     rec[S2_LAST_SLOTS_OFF] = b->last_mode_slots;
+    rec[S2_WIRED_OFF] = b->wired;
     rec[26] = 6u;
     rec[27] = latest ? (uint8_t)(s2_bond_generation(cur) + 1u) : 0u;
     rec[30] = (uint8_t)((b->cfg & S2_CFG_MODE_MASK) | ((b->s2_bond_mask & (1u << 3)) ? S2_CFG_HAS_BOND : 0u));
@@ -1083,7 +1088,8 @@ int s2_cfg_save_bt(s2_bt_boot_t *b, uint8_t bump_mac) {
     uint8_t mask = b->s2_bond_mask & 0x0fu;
     if (!bump_mac && latest && cur[26] >= 6u &&
         s2_rec_mode_flags(cur) == flags && cur[S2_SLOT_MODES_OFF] == b->slot_modes &&
-        (cur[S2_BOND_MASK_OFF] & 0x0fu) == mask && cur[S2_LAST_SLOTS_OFF] == b->last_mode_slots) {
+        (cur[S2_BOND_MASK_OFF] & 0x0fu) == mask && cur[S2_LAST_SLOTS_OFF] == b->last_mode_slots &&
+        cur[S2_WIRED_OFF] == b->wired) {
         return 1;
     }
 

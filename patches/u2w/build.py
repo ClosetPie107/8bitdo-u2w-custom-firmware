@@ -90,6 +90,8 @@ STOCK_SYMS = {
     "stock_l2cap_rx": 0x18F74,
     "stock_ll_tx_fifo_num": 0x02FF8,
     "stock_usb_init": 0x11260,
+    "stock_analog_read": 0x018C0,
+    "stock_analog_write": 0x01900,
     "stock_usb_poll": 0x112C0,
     "stock_usb_vbus_poll": 0x10E14,
     "stock_usb_out": 0x10EA0,
@@ -220,7 +222,10 @@ def main() -> int:
 
     elf = build / "patch.elf"
     ld_cmd = [ld, "-N", "-T", str(PATCHES / "link.ld"), "--no-check-sections"]
-    usb_reserve = (160 if args.usb_trace else 32) if args.variant == "switch2" and not args.bond_diagnostics else 0
+    # Wired RAM below the Elite block: switch2 S2_USB (32 B, +128 B trace) incl. the 8 B
+    # wired-mode state at its tail; switch1 only needs that 8 B state.
+    usb_reserve = 0 if args.bond_diagnostics else (
+        (160 if args.usb_trace else 32) if args.variant == "switch2" else 8)
     ld_cmd += ["--defsym", f"wired_usb_ram_reserve={usb_reserve}"]
     for name, addr in STOCK_SYMS.items():
         ld_cmd += ["--defsym", f"{name}={addr:#x}"]

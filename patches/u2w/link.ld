@@ -7,7 +7,7 @@ SECTIONS
     elite_map_ram = 0x00847f60;
     elite_pnp_ram = elite_map_ram + 116;
     elite_name_ram = elite_map_ram + 124;
-    /* switch2 builds (--defsym wired_usb_ram_reserve=32) also keep 32 B below that for the
+    /* switch2 builds (--defsym wired_usb_ram_reserve=32; switch1: 8) also keep RAM below that for the
      * wired Pro Controller 2 state (S2_USB @ 0x847f40). */
     .elite_stack_top 0x000000d4 : { LONG(elite_map_ram - wired_usb_ram_reserve) }
 

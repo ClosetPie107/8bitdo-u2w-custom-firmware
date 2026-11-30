@@ -156,6 +156,21 @@ extern s2_usb_state_t g_s2_usb_test_state;
 #else
 #define S2_USB ((s2_usb_state_t *)0x00847f40u)
 #endif
+/* Wired mode memory / console probe (8 B at the top of the wired reserve: the tail of the
+ * switch2 S2_USB block, an 8 B reserve in switch1 links). */
+typedef struct {
+    uint8_t  state;      /* 0 undecided (no VBUS), 1 fixed, 2 probing, 3 probe: detached */
+    uint8_t  tries;      /* probe re-enumerations so far */
+    uint8_t  confirmed;  /* host traffic seen for the current persona */
+    uint8_t  save;       /* 0x80 | mode: wired mode to store in the record */
+    uint16_t t0;         /* (REG_SYSTEM_TICK >> 10) at attach / last probe step */
+} s2_wm_t;
+#ifdef HOST_TEST
+extern s2_wm_t g_s2_wm_test_state;
+#define S2_WM (&g_s2_wm_test_state)
+#else
+#define S2_WM ((s2_wm_t *)0x00847f58u)
+#endif
 #define S2_USB_REPORT_TICKS 62u  /* 4 ms in (tick >> 10) units at 16 MHz */
 #define S2_USB_DESC_CFG_LEN 80u
 #define S2_USB_DESC_REPORT_LEN 97u
@@ -296,6 +311,7 @@ typedef struct {
     uint8_t slot;
     uint8_t mode;
     uint8_t mac_gen;
+    uint8_t wired;           /* record byte 41: saved wired USB mode (USB_MODE_*) */
 } s2_bt_boot_t;
 
 void s2_bond_load(void);

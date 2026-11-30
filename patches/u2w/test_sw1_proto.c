@@ -431,6 +431,13 @@ int main(void) {
     s2_bt_boot_t b2 = { 0 };
     s2_cfg_load_bt(&b2);
     assert(b2.slot == 3u && b2.mode == S2_SLOT_MODE_SW1 && b2.mac_gen == 1u);
+    /* Saved wired USB mode (record byte 41) round-trips. */
+    assert(b2.wired == 0u);
+    b2.wired = USB_MODE_SWITCH;
+    assert(s2_cfg_save_bt(&b2, 0u) == 1);
+    s2_bt_boot_t b3 = { 0 };
+    s2_cfg_load_bt(&b3);
+    assert(b3.wired == USB_MODE_SWITCH && b3.slot == 3u);
     /* Assign Down (1) + Y (SW1=0) -> mode_changed = 1 */
     assert(s2_resolve_bt_boot(&b2, 1u, S2_SLOT_MODE_SW1) == 1u && b2.slot == 1u && b2.mode == S2_SLOT_MODE_SW1);
     /* Corrupt CRC test */

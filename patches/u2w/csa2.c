@@ -94,6 +94,8 @@ extern int  stock_input_report(void);
 extern void stock_ble_app_loop(void);
 extern void stock_24g_init(void);
 extern void stock_usb_init(void);
+extern uint8_t stock_analog_read(uint8_t addr);
+extern void stock_analog_write(uint8_t addr, uint8_t val);
 extern void stock_usb_poll(void);
 extern int  stock_usb_vbus_poll(int update);
 extern void stock_usb_out(const uint8_t *buf, uint32_t len);
@@ -520,28 +522,86 @@ void s2_24g_init_hook(void) {
 #define USB_REGS     ((volatile uint8_t *)0x00846518u)
 /* USB_REGS[1] = 0x846519 (state), USB_REGS[3] = 0x84651b (dinput), USB_REGS[12] = 0x846524 (active) */
 
+#ifdef SW1_MODE
+#define S2_WIRED_BEGIN() sw1_usb_begin()
+#else
+#define S2_WIRED_BEGIN() s2_usb_begin()
+#endif
+#define S2_WM_TICK()     ((uint16_t)(REG_SYSTEM_TICK >> 10))   /* 15625 Hz, wraps after 4.19 s */
+
+static void s2_wired_set_mode(uint8_t mode) {
+    if (mode == USB_MODE_SWITCH) S2_WIRED_BEGIN();
+    USB_REGS[3] = mode;
+}
+
+/* Wired mode choice, once per USB attach (issue #8):
+ *   Hold B = D-Input, Hold Y = Switch (Switch 1 Pro / Pro Controller 2), Hold X = XInput;
+ *   a held choice is saved (record byte 41) and used for later plain plug-ins.
+ * With XInput saved, probe like the U2BT: XInput for 1 s, then re-enumerate as Switch for
+ * 3 s, until the host talks back (any EP5 OUT / Pro 2 vendor request), up to 10 switches. */
 static void s2_usb_check_vbus(void) {
+    s2_wm_t *w = S2_WM;
     if (!(REG_USB_VBUS & 0x02u)) {
         USB_REGS[3] = 0u;
-    } else if (!USB_REGS[1] && !USB_REGS[3]) {
-#ifdef SW1_MODE
-        /* Hold B = wired D-Input (1), Hold Y = wired Switch 1 Pro Controller (2). */
-        uint8_t mode = s2_sample_matrix(4u, 0x02u) ? USB_MODE_DINPUT
-                     : (s2_sample_matrix(2u, 0x02u) ? USB_MODE_SWITCH : 0u);
-        if (mode == USB_MODE_SWITCH) sw1_usb_begin();
-        USB_REGS[3] = mode;
-#else
-        /* Hold B = wired D-Input (1), Hold Y = wired Pro Controller 2 (2). */
-        uint8_t mode = s2_sample_matrix(4u, 0x02u) ? USB_MODE_DINPUT
-                     : (s2_sample_matrix(2u, 0x02u) ? USB_MODE_SWITCH : 0u);
-        if (mode == USB_MODE_SWITCH) s2_usb_begin();
-        USB_REGS[3] = mode;
-#endif
+        w->state = 0u;
+        return;
+    }
+    if (w->state || USB_REGS[1] || USB_REGS[3]) return;
+    static const uint8_t kWiredCols[3] = { 4u, 2u, 1u }; /* B > Y > X */
+    uint8_t sel = s2_scan_cols(kWiredCols, 3u, 0x02u);
+    uint8_t mode;
+    w->state = 1u;
+    w->tries = 0u;
+    w->confirmed = 0u;
+    w->t0 = S2_WM_TICK();
+    if (sel < 3u) {
+        mode = sel == 2u ? 0u : (uint8_t)(sel + 1u);  /* B 1, Y 2, X 0 */
+        w->save = (uint8_t)(0x80u | mode);
+    } else {
+        s2_bt_boot_t b;
+        s2_cfg_load_bt(&b);
+        mode = b.wired > USB_MODE_SWITCH ? 0u : b.wired;
+        if (mode == 0u) w->state = 2u;                  /* probe XInput <-> Switch */
+    }
+    s2_wired_set_mode(mode);
+}
+
+/* From the VBUS hook (every 100 ms): deferred record save (a sector erase stalls the CPU, so wait
+ * until enumeration is over) and the probe's disconnect / re-enumerate steps. */
+static void s2_wired_service(void) {
+    s2_wm_t *w = S2_WM;
+    uint16_t dt = (uint16_t)(S2_WM_TICK() - w->t0);
+    if (w->save && dt > 31250u) {                       /* 2 s */
+        s2_bt_boot_t b;
+        s2_cfg_load_bt(&b);
+        b.wired = w->save & 3u;
+        w->save = 0u;
+        (void)s2_cfg_save_bt(&b, 0u);
+    }
+    if (w->state == 2u && !w->confirmed &&
+        dt > (USB_REGS[3] ? 46875u : 15625u)) {        /* Switch 3 s, XInput 1 s */
+        stock_analog_write(0x0bu, (uint8_t)(stock_analog_read(0x0bu) & 0x7fu)); /* D+ pull-up off */
+        w->state = 3u;
+        w->t0 = S2_WM_TICK();
+    } else if (w->state == 3u && dt > 1563u) {          /* 100 ms detached */
+        uint8_t next = USB_REGS[3] ? 0u : USB_MODE_SWITCH;
+        w->state = 2u;
+        if (++w->tries >= 10u) {
+            next = 0u;
+            w->state = 1u;                              /* give up: stay XInput */
+        }
+        s2_wired_set_mode(next);
+        stock_usb_init();                               /* EP setup, pull-up on, state reset */
+        w->t0 = S2_WM_TICK();
     }
 }
 
 /* Hooked at 0xd94a (replaces `tjl 0x11260`). */
 void s2_usb_init_hook(void) {
+    /* Runs once per boot (both rear-switch positions, stock main init 0xd94a). S2_WM sits
+     * above the RAM stock clears at reset, so drop any stale attach state first. */
+    S2_WM->state = 0u;
+    S2_WM->save = 0u;
     s2_usb_check_vbus();
     stock_usb_init();
 }
@@ -550,6 +610,9 @@ void s2_usb_init_hook(void) {
  * host GET_DESCRIPTOR arrives, and clear the D-Input latch immediately on detach. */
 int s2_usb_vbus_hook(int update) {
     s2_usb_check_vbus();
+    /* Every 100 ms whatever the USB state: the poll hook only runs once stock sees an active
+     * host (0x846519 = 2/3, e.g. after an XInput LED command), which a Switch never sends. */
+    s2_wired_service();
     return stock_usb_vbus_poll(update);
 }
 
@@ -609,6 +672,7 @@ int s2_dinput_notify_hook(uint32_t conn, uint32_t handle, const uint8_t *value, 
 
 /* Hooked at 0x13b0e (replaces `tjl 0x10ea0`). */
 void s2_usb_out_hook(const uint8_t *buf, uint32_t len) {
+    if (len >= 2u) S2_WM->confirmed = 1u; /* host data: XInput LED/rumble, Switch 0x80/0x01 */
 #ifdef SW1_MODE
     stock_usb_out(buf, len);
     if (USB_REGS[3] == USB_MODE_SWITCH) {
@@ -687,6 +751,7 @@ void s2_usb_setup_hook(uint32_t data_stage) {
         stock_usb_setup(data_stage);
         return;
     }
+    S2_WM->confirmed = 1u; /* Switch 2 console: vendor c0 03 right after SET_CONFIGURATION */
     if (USB_SETUP[0] != 0xc0u) return; /* vendor OUT (40 04 0276): ACK the status stage */
     if (!data_stage) {
         const uint8_t *d = s2_usb_info_013000;   /* c0 03: 64 B device info */
