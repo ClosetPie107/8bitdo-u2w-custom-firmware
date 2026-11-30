@@ -9,7 +9,9 @@ SECTIONS
     elite_name_ram = elite_map_ram + 124;
     /* switch2 builds (--defsym wired_usb_ram_reserve=32; switch1: 8) also keep RAM below that for the
      * wired Pro Controller 2 state (S2_USB @ 0x847f40). */
-    .elite_stack_top 0x000000d4 : { LONG(elite_map_ram - wired_usb_ram_reserve) }
+    /* --xbox-series: the 198-byte HID map needs its own buffer (elite_hidmap_reserve=200). */
+    elite_hidmap_ram = elite_map_ram - wired_usb_ram_reserve - elite_hidmap_reserve;
+    .elite_stack_top 0x000000d4 : { LONG(elite_hidmap_ram) }
 
     .cave_elite 0x0001c75c : {
         *elite.o(.text .text.*)
@@ -115,7 +117,8 @@ SECTIONS
     .elite_name_ptr 0x0001b61c : { LONG(elite_name_ram) }
     .elite_pnp_ptr 0x0001b724 : { LONG(elite_pnp_ram) }
     .elite_rumble_ptr 0x0001b8f0 : { LONG(elite_rumble_hook + 1) }
-    .elite_map_ptr 0x0001b934 : { LONG(elite_map_ram) }
+    .elite_map_len 0x0001b92c : { KEEP(*(.elite_map_len)) }
+    .elite_map_ptr 0x0001b934 : { LONG(elite_hidmap_reserve ? elite_hidmap_ram : elite_map_ram) }
     .wired_dinput_desc 0x0001bc8c : { *(.wired_dinput_desc) }
 
     /* In-payload zero padding after the peer image and its checksum (0x286b0..0x28800). */

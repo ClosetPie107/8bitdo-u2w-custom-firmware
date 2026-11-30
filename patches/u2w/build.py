@@ -48,6 +48,7 @@ ELITE_HOOK_STOCK = {
     ".elite_pnp_ptr": "4c b5 01 00",
     ".elite_rumble_ptr": "35 d5 00 00",
     ".elite_map_ptr": "d8 b4 01 00",
+    ".elite_map_len": "71 00 00 00",
 }
 
 STOCK_SYMS = {
@@ -155,6 +156,8 @@ def main() -> int:
         help="BLE console mode variant to build (default: switch2; switch1 builds Switch 1 Pro BLE HOGP for macOS/PC/Linux)",
     )
     parser.add_argument("--bond-diagnostics", action="store_true")
+    parser.add_argument("--xbox-series", action="store_true",
+                        help="Xbox BLE mode as Xbox Series X|S (045e:0b13, 16-byte report) for Windows XInput")
     parser.add_argument("--usb-trace", action="store_true",
                         help="switch2: record wired Pro 2 USB setup/bulk activity in RAM (read via c0 7f)")
     parser.add_argument(
@@ -173,6 +176,8 @@ def main() -> int:
     defines = ["-DSW1_MODE"] if args.variant == "switch1" else (["-DS2_BOND_DIAGNOSTICS"] if args.bond_diagnostics else [])
     if args.usb_trace:
         defines.append("-DS2_USB_TRACE")
+    if args.xbox_series:
+        defines.append("-DELITE_SERIES")
     wired_dinput_secs = {
         ".hook_usb_init", ".hook_usb_poll", ".hook_usb_vbus", ".hook_usb_out", ".wired_dinput_desc",
     }
@@ -193,6 +198,8 @@ def main() -> int:
         sections = [s for s in sections if s[0] not in wired_pro2_secs]
     else:  # Pro Controller 2 descriptors have no string indices: keep the stock string getters
         sections = [s for s in sections if s[0] not in {".hook_usb_str_mfr", ".hook_usb_str_product"}]
+    if not args.xbox_series:  # only the Series map is longer than the stock ATT length
+        sections = [s for s in sections if s[0] != ".elite_map_len"]
     if args.variant == "switch1":  # .cave_tail holds switch2 constants only
         sections = [s for s in sections if s[0] != ".cave_tail"]
     tc32_bin = find_tc32_bin()
@@ -230,6 +237,8 @@ def main() -> int:
     usb_reserve = 0 if args.bond_diagnostics else (
         (160 if args.usb_trace else 32) if args.variant == "switch2" else 8)
     ld_cmd += ["--defsym", f"wired_usb_ram_reserve={usb_reserve}"]
+    # Series HID map RAM buffer (198 B, rounded) below the wired state; the stack starts below it.
+    ld_cmd += ["--defsym", f"elite_hidmap_reserve={200 if args.xbox_series else 0}"]
     for name, addr in STOCK_SYMS.items():
         ld_cmd += ["--defsym", f"{name}={addr:#x}"]
     ld_cmd += objs + ["-o", str(elf)]

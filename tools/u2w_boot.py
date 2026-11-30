@@ -98,6 +98,7 @@ PATCH_SECTIONS: list[tuple[str, int, int]] = [
     (".elite_name_ptr", 0x1B61C, 4),
     (".elite_pnp_ptr", 0x1B724, 4),
     (".elite_rumble_ptr", 0x1B8F0, 4),
+    (".elite_map_len", 0x1B92C, 4),
     (".elite_map_ptr", 0x1B934, 4),
     (".wired_dinput_desc", 0x1BC8C, 145),
     (".cave_elite", 0x1C75C, 0x300),

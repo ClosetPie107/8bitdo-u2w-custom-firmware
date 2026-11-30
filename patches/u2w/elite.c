@@ -18,9 +18,15 @@ extern void stock_copy_bytes(void *dst, const void *src, unsigned len);
 #define elite_copy(dst, src, len) stock_copy_bytes((dst), (src), (len))
 #endif
 
+#ifdef ELITE_SERIES
+/* Xbox Series X|S (model 1914) for Windows XInput: 16-byte report, layout as in
+ * Mystfit ESP32-BLE-CompositeHID XboxGamepadInputReportData. */
+#define ELITE_REPORT_SIZE 16u
+#else
 #define ELITE_REPORT_SIZE 38u
+#endif
 
-void elite_pack_report(uint8_t out[38], const uint8_t stock[33]) {
+void elite_pack_report(uint8_t out[ELITE_REPORT_SIZE], const uint8_t stock[33]) {
     for (unsigned i = 0; i < 4u; ++i) {
         out[i * 2u] = out[i * 2u + 1u] = stock[i + 1u];
     }
@@ -35,6 +41,10 @@ void elite_pack_report(uint8_t out[38], const uint8_t stock[33]) {
     out[12] = hat;
     out[13] = stock[7] & 0xdbu;
     out[14] = stock[8] & 0x7cu;
+#ifdef ELITE_SERIES
+    out[15] = 0u; /* Share */
+}
+#else
     for (unsigned i = 15u; i < ELITE_REPORT_SIZE; ++i) out[i] = 0u;
     /* P1 = R4, P2 = PR, P3 = L4, P4 = PL. Profile byte stays zero. */
     unsigned extra = stock[9], buttons = stock[7];
@@ -43,6 +53,7 @@ void elite_pack_report(uint8_t out[38], const uint8_t stock[33]) {
     /* The notification hook supplies a separate output buffer. */
     elite_copy(out + 22, stock + 14, 12u);
 }
+#endif
 
 static unsigned elite_motor_scale(unsigned strength, unsigned loop_count) {
     if (strength >= 100u) return 255u;
@@ -88,6 +99,12 @@ extern void stock_set_rumble(uint8_t left, uint8_t right, uint8_t duration);
 extern const uint8_t stock_hid_map[113], stock_hid_pnp[7];
 extern const uint8_t stock_hid_name[26];
 extern uint8_t elite_map_ram[113], elite_pnp_ram[7];
+#ifdef ELITE_SERIES
+#define ELITE_MAP_LEN 198u
+extern uint8_t elite_hidmap_ram[ELITE_MAP_LEN];
+/* Shared stock ATT Report Map length (stock 113), patched only in Series builds. */
+__attribute__((section(".elite_map_len"), used)) static const uint32_t elite_map_len = ELITE_MAP_LEN;
+#endif
 extern uint8_t elite_name_ram[26];
 
 /* Keep the stock appearance and advertised services. The scan response and
@@ -108,6 +125,36 @@ const uint8_t elite_scan_rsp[28] = "\x17\x09" "8BitDo Ultimate 2 Xbox";
  * trigger max (0..1023) so Linux hid-generic decodes them accurately.
  * Keep the map and PnP ID together to share flash alignment padding.
  */
+#ifdef ELITE_SERIES
+/* Mystfit XboxOneS_1914_HIDDescriptor (known to bind Windows' xinputhid) with
+ * its redundant global items removed: 283 -> 198 bytes, every main item keeps
+ * the same usages and global state. 045e:0b13 version 0x0509. */
+static const struct {
+    uint8_t map[ELITE_MAP_LEN];
+    uint8_t pnp[7];
+} elite_hid = {
+    .map = {
+        0x05, 0x01, 0x09, 0x05, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xa1, 0x00,
+        0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x27, 0xff, 0xff, 0x00, 0x00, 0x95,
+        0x02, 0x75, 0x10, 0x81, 0x02, 0xc0, 0x09, 0x01, 0xa1, 0x00, 0x09, 0x32,
+        0x09, 0x35, 0x81, 0x02, 0xc0, 0x05, 0x02, 0x09, 0xc5, 0x26, 0xff, 0x03,
+        0x95, 0x01, 0x75, 0x0a, 0x81, 0x02, 0x25, 0x00, 0x75, 0x06, 0x81, 0x03,
+        0x09, 0xc4, 0x26, 0xff, 0x03, 0x75, 0x0a, 0x81, 0x02, 0x25, 0x00, 0x75,
+        0x06, 0x81, 0x03, 0x05, 0x01, 0x09, 0x39, 0x15, 0x01, 0x25, 0x08, 0x35,
+        0x00, 0x46, 0x3b, 0x01, 0x66, 0x14, 0x00, 0x75, 0x04, 0x81, 0x42, 0x15,
+        0x00, 0x25, 0x00, 0x45, 0x00, 0x65, 0x00, 0x81, 0x03, 0x05, 0x09, 0x19,
+        0x01, 0x29, 0x0f, 0x25, 0x01, 0x75, 0x01, 0x95, 0x0f, 0x81, 0x02, 0x25,
+        0x00, 0x95, 0x01, 0x81, 0x03, 0x05, 0x0c, 0x0a, 0xb2, 0x00, 0x25, 0x01,
+        0x81, 0x02, 0x25, 0x00, 0x75, 0x07, 0x81, 0x03, 0x05, 0x0f, 0x09, 0x21,
+        0x85, 0x03, 0xa1, 0x02, 0x09, 0x97, 0x25, 0x01, 0x75, 0x04, 0x91, 0x02,
+        0x25, 0x00, 0x91, 0x03, 0x09, 0x70, 0x25, 0x64, 0x75, 0x08, 0x95, 0x04,
+        0x91, 0x02, 0x09, 0x50, 0x66, 0x01, 0x10, 0x55, 0x0e, 0x26, 0xff, 0x00,
+        0x95, 0x01, 0x91, 0x02, 0x09, 0xa7, 0x91, 0x02, 0x65, 0x00, 0x55, 0x00,
+        0x09, 0x7c, 0x91, 0x02, 0xc0, 0xc0,
+    },
+    .pnp = {2u, 0x5eu, 0x04u, 0x13u, 0x0bu, 0x09u, 0x05u},
+};
+#else
 static const struct {
     uint8_t map[113];
     uint8_t pnp[7];
@@ -127,6 +174,7 @@ static const struct {
     },
     .pnp = {2u, 0x5eu, 0x04u, 0x05u, 0x0bu, 1u, 0u},
 };
+#endif
 
 void elite_gatt_init(void) {
     const uint8_t *map, *pnp, *name;
@@ -142,7 +190,20 @@ void elite_gatt_init(void) {
         name = stock_hid_name;
         report_ref = 5u;
     }
+#ifdef ELITE_SERIES
+    if (report_ref == 3u) {
+        elite_copy(elite_hidmap_ram, map, ELITE_MAP_LEN);
+    } else {
+        /* Stock map minus its End Collection, balanced Push/Pop pairs, End Collection. */
+        elite_copy(elite_hidmap_ram, map, 112u);
+        /* (ELITE_MAP_LEN - 113) is odd: one Physical Minimum = 0 item, then pairs. */
+        elite_hidmap_ram[112] = 0x34u;
+        for (unsigned i = 113u; i < ELITE_MAP_LEN - 1u; ++i) elite_hidmap_ram[i] = (i & 1u) ? 0xa4u : 0xb4u;
+        elite_hidmap_ram[ELITE_MAP_LEN - 1u] = 0xc0u;
+    }
+#else
     elite_copy(elite_map_ram, map, sizeof(elite_map_ram));
+#endif
     elite_copy(elite_pnp_ram, pnp, sizeof(elite_pnp_ram));
     elite_pnp_ram[0] = 2u; /* Fix stock 0x12 Vendor ID Source typo so BlueZ parses 2dc8:6012 */
     elite_copy(elite_name_ram, name, sizeof(elite_name_ram));
