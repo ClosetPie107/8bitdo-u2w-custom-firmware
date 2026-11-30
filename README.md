@@ -58,14 +58,19 @@ Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimat
   - **Wired USB (cold boot or hot-plug):**
     - Plug in normally → **XInput** (`2dc8:310b`, stock)
     - Hold **`B`** while plugging in USB → **D-Input** (`2dc8:6012`, 34-byte 250 Hz reports with live 6-axis gyro, `L4`/`R4`/`PL`/`PR`, and Report ID `0x05` rumble; automatically resets to XInput on detach)
+    - Hold **`Y`** while plugging in USB → **wired Nintendo Switch controller** (resets to XInput on detach):
+      - **Switch 2 build:** **Pro Controller 2** (`057e:2069`). The console pairs over the cable just like with a real Pro Controller 2: buttons, sticks, HD rumble and 6-axis motion (30-byte compact motion at 250 Hz). After unplugging, the controller reconnects to that Switch 2 over Bluetooth without re-pairing. *A wired pairing stores its bond in the Switch 2 Bluetooth slot, replacing any bond there from a different Switch 2.*
+      - **Switch 1 build:** **Switch 1 Pro Controller** (`057e:2009`, USB handshake, 0x30 full reports with 6-axis IMU and rumble). Verified on a Switch 2 console and with Linux `hid-nintendo` / Steam.
+    - Wired gyro works with the rear switch in **either position** (BT or 2.4G).
 - **Optional Switch 1 Pro BLE HOGP build (`dist/u2w-v1.10-switch1.patch.json`):**
   - Replaces the Switch 2 BLE slot mode (`Home + Y` / `Right`) with a **Switch 1 Pro Controller BLE HOGP (`057e:2009`)** emulation for macOS / PC / Linux hosts that expect Switch 1 Pro over BLE (keeps Stock 8BitDo, Xbox Elite BLE, 4 universal slots, and wired D-Input).
   - Flash with `python3 tools/flash.py --patch dist/u2w-v1.10-switch1.patch.json --execute` (or build with `python3 patches/u2w/build.py --variant switch1 ...`).
-  - *Note:* Because the TLSR8258 is BLE-only (no Bluetooth Classic BR/EDR), this variant is for **BLE-capable hosts (macOS / Linux / PC)**—not real Nintendo Switch 1 consoles.
+  - *Note:* Because the TLSR8258 is BLE-only (no Bluetooth Classic BR/EDR), the Bluetooth side of this variant is for **BLE-capable hosts (macOS / Linux / PC)**—not real Nintendo Switch 1 consoles. Its wired **Hold `Y`** mode is a USB Switch 1 Pro Controller.
+  - *PC hosts:* Steam, SDL apps and Chromium-based browsers drive the Switch Pro protocol themselves and may switch the IMU off (subcommand `0x40`); motion then stays off until an app turns it back on.
 
 > [!NOTE]
 > **Why Switch 2 Bluetooth only (no Switch 1 Bluetooth)?**
-> This is a hardware limitation: the Ultimate 2 Wireless uses a **Telink TLSR8258** radio SoC, which supports **Bluetooth Low Energy (BLE) only** and has no Bluetooth Classic (BR/EDR) hardware. Nintendo Switch 1 controllers communicate over Bluetooth Classic, whereas Nintendo Switch 2 moved to BLE. For Switch 1, use the controller's **2.4G USB dongle** (`Home + Y` Switch mode) or a wired USB connection.
+> This is a hardware limitation: the Ultimate 2 Wireless uses a **Telink TLSR8258** radio SoC, which supports **Bluetooth Low Energy (BLE) only** and has no Bluetooth Classic (BR/EDR) hardware. Nintendo Switch 1 controllers communicate over Bluetooth Classic, whereas Nintendo Switch 2 moved to BLE. For Switch 1, use the controller's **2.4G USB dongle** (`Home + Y` Switch mode) or a wired USB connection (Hold **`Y`** while plugging in with the Switch 1 build).
 
 ## Prerequisites
 
@@ -75,7 +80,7 @@ Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimat
    pip install hidapi
    ```
    *(On Linux, you may need `sudo` or a `udev` rule granting access to `2dc8:3208`.)*
-3. **No compiler needed to flash:** `dist/u2w-v1.10-switch2.patch.json` contains only the original compiled TC32 patch sections (~10 KB, zero 8BitDo bytes).
+3. **No compiler needed to flash:** `dist/u2w-v1.10-switch2.patch.json` contains only the original compiled TC32 patch sections (~13 KB, zero 8BitDo bytes).
 
 ## Flashing Instructions
 
@@ -116,6 +121,7 @@ Wait ~15–25 seconds until you see `SUCCESS: ... sector(s) flashed and verified
   ```bash
   python3 tools/flash.py --base backups/u2w-stock-v1.10.image.bin --execute
   ```
+  Always use `tools/` from the same checkout as `dist/`: newer patches can add sections (e.g. the switch2 `.cave_tail` at `0x286b0`) that older copies of the flasher reject.
 - **Restore exact stock v1.10:**
   ```bash
   python3 tools/flash.py --restore backups/u2w-stock-v1.10.image.bin --execute
@@ -186,6 +192,7 @@ MIT — see [LICENSE](LICENSE).
 
 ### Switch 2 BLE Protocol & Motion
 - [ndeadly/switch2_controller_research](https://github.com/ndeadly/switch2_controller_research) — Switch 2 BLE GATT layout, pairing handshake, commands, and rumble captures
-- [novakpetya/linux-switch2](https://github.com/novakpetya/linux-switch2) — Switch 2 native 40-byte `0x09` motion decoding, quaternion smallest-three format, and calibration layout
+- [novakpetya/linux-switch2](https://github.com/novakpetya/linux-switch2) — Switch 2 native 40-byte `0x09` motion decoding, 30-byte USB compact motion and its projective quaternion codec, quaternion smallest-three format, and calibration layout
+- [ndeadly/switch2_controller_research](https://github.com/ndeadly/switch2_controller_research) USB captures — wired Pro Controller 2 enumeration, vendor requests and bulk command channel
 - [espp Switch 2 Pro BLE documentation](https://esp-cpp.github.io/espp/ble/switch2_pro.html) — Device-side Switch 2 BLE reference
 - [Reverse Engineering the Switch 2 Pro Controller's Bluetooth Protocol](https://leonsnotes.ca/2026/04/04/reverse-engineering-the-switch-2-pro-controllers-bluetooth-protocol/) — Protocol analysis notes
