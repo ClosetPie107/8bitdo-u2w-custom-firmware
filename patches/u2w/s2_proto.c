@@ -280,46 +280,48 @@ static int s2_emit_response(
 ) {
     /* Max response: 14 (prefix) + 8 (hdr) + 72 (8 + 64B flash read) = 94 bytes */
     uint8_t out[96];
-    uint8_t pos = 0;
-
+    unsigned pos = via_vib_cmd ? 14u : 0u;
     if (via_vib_cmd) {
-        while (pos < 14u) {
-            out[pos++] = 0x00u;
-        }
+        for (unsigned i = 0; i < 14u; i++) out[i] = 0u;
     }
-    out[pos++] = cmd;
-    out[pos++] = 0x01u; /* DIR_DEVICE_TO_HOST */
-    out[pos++] = transport;
-    out[pos++] = sub;
     uint8_t usb = (uint8_t)(S2_USB_ON() && !via_vib_cmd);
-    out[pos++] = usb ? 0x00u : 0x10u; /* RSP_BYTE4: USB 0x00 / BT 0x10 */
-    out[pos++] = usb ? 0xf8u : 0x78u; /* RSP_BYTE5: USB 0xf8 / BT 0x78 */
-    out[pos++] = 0x00u;
-    out[pos++] = 0x00u;
+    uint8_t *hdr = out + pos;
+    hdr[0] = cmd;
+    hdr[1] = 0x01u;
+    hdr[2] = transport;
+    hdr[3] = sub;
+    hdr[4] = usb ? 0x00u : 0x10u;
+    hdr[5] = usb ? 0xf8u : 0x78u;
+    hdr[6] = 0u;
+    hdr[7] = 0u;
+    pos += 8u;
     if (kind == S2_RSP_FLASH) {
         uint8_t rlen = data[0] > 64u ? 64u : data[0];
         uint32_t addr = (uint32_t)data[1]
                       | ((uint32_t)data[2] << 8)
                       | ((uint32_t)data[3] << 16)
                       | ((uint32_t)data[4] << 24);
-        out[pos++] = rlen;
-        out[pos++] = 0x00u;
-        out[pos++] = 0x00u;
-        out[pos++] = 0x00u;
-        for (uint8_t i = 1u; i < 5u; i++) {
-            out[pos++] = data[i];
+        uint8_t *payload = out + pos;
+        payload[0] = rlen;
+        payload[1] = 0u;
+        payload[2] = 0u;
+        payload[3] = 0u;
+        for (unsigned i = 0u; i < 4u; i++) {
+            payload[4u + i] = data[1u + i];
         }
-        for (uint8_t i = 0; i < rlen; i++) {
-            out[pos++] = sim_flash_byte(addr + i);
+        for (unsigned i = 0u; i < rlen; i++) {
+            payload[8u + i] = sim_flash_byte(addr + i);
         }
+        pos += 8u + rlen;
     } else {
         if (kind == S2_RSP_CONST) {
             data = s2_const_payload(data[0], &len);
         }
         /* Inline payloads are at most 17 bytes, constants at most 29. */
-        for (uint8_t i = 0; i < len; i++) {
-            out[pos++] = data[i];
+        for (unsigned i = 0; i < len; i++) {
+            out[pos + i] = data[i];
         }
+        pos += len;
     }
 
     uint16_t handle = via_vib_cmd ? S2_H_CMD_RESP2 : S2_H_CMD_RESP1;
@@ -1276,16 +1278,12 @@ void s2_on_ble_disconnect(uint16_t tick, uint8_t pairing) {
  * ========================================================================= */
 
 static void s2_put_bits(uint8_t *buf, unsigned start, unsigned width, uint32_t val) {
-    uint32_t mask = (1u << width) - 1u;
-    val &= mask;
-    unsigned byte_idx = start >> 3;
-    unsigned shift = start & 7u;
-    uint32_t bits = val << shift;
-    uint32_t total = shift + width;
-    buf[byte_idx] |= (uint8_t)(bits & 0xffu);
-    if (total > 8u)  buf[byte_idx + 1u] |= (uint8_t)((bits >> 8) & 0xffu);
-    if (total > 16u) buf[byte_idx + 2u] |= (uint8_t)((bits >> 16) & 0xffu);
-    if (total > 24u) buf[byte_idx + 3u] |= (uint8_t)((bits >> 24) & 0xffu);
+    uint32_t bits = (val & ((1u << width) - 1u)) << (start & 7u);
+    uint8_t *dst = buf + (start >> 3);
+    for (unsigned bytes = ((start & 7u) + width + 7u) >> 3; bytes != 0u; bytes--) {
+        *dst++ |= (uint8_t)bits;
+        bits >>= 8;
+    }
 }
 
 static int32_t s2_clamp_i32(int32_t v, int32_t lo, int32_t hi) {
@@ -1402,10 +1400,12 @@ static void s2_pack_motion(uint8_t rep[63]) {
     unsigned sel = (omit + 1u) & 3u;
 
     rep[0x0e] = 0x28u;
-    s2_put_bits(rep, 120u, 12u, t12);
-    s2_put_bits(rep, 132u, 8u, dt8);
-    s2_put_bits(rep, 140u, 14u, 0x30f0u); /* hdr=0xf0, fixed=0x10, bit153=1 */
-    s2_put_bits(rep, 154u, 2u, sel);
+    /* Byte-aligned motion header, followed by the quaternion at bit 157. */
+    rep[0x0f] = (uint8_t)t12;
+    rep[0x10] = (uint8_t)((t12 >> 8) | (dt8 << 4));
+    rep[0x11] = (uint8_t)(dt8 >> 4);
+    rep[0x12] = 0x0fu;
+    rep[0x13] = (uint8_t)(0x03u | (sel << 2));
 
     /* Smallest-three, scaled to the largest component (as in SDL's Switch 2
      * decoder): send the other three as Q20 ratios to the omitted largest one,
@@ -1429,18 +1429,18 @@ static void s2_pack_motion(uint8_t rep[63]) {
     }
 
     /* A0 (s14), G2 (s15), A1 (s13 x 2), G3 (s15), A2 (s14) */
-    static const struct { uint16_t start; uint8_t stride; uint8_t width; uint8_t src; } kMotion[] = {
-        { 220u, 14u, 14u, 0u }, /* A0 */
-        { 263u, 16u, 15u, 1u }, /* G2 */
-        { 310u, 13u, 13u, 2u }, /* A1 (a >> 1) */
-        { 350u, 16u, 15u, 1u }, /* G3 */
-        { 397u, 14u, 14u, 0u }, /* A2 */
+    static const struct { uint8_t start; uint8_t stride; uint8_t width; uint8_t src; } kMotion[] = {
+        { 0u, 14u, 14u, 0u }, /* A0 */
+        { 43u, 16u, 15u, 1u }, /* G2 */
+        { 90u, 13u, 13u, 2u }, /* A1 (a >> 1) */
+        { 130u, 16u, 15u, 1u }, /* G3 */
+        { 177u, 14u, 14u, 0u }, /* A2 */
     };
     for (unsigned m = 0; m < 5u; m++) {
         for (unsigned k = 0; k < 3u; k++) {
             int32_t v = kMotion[m].src == 1u ? gyro[k]
                       : (kMotion[m].src == 2u ? (accel[k] >> 1) : accel[k]);
-            s2_put_bits(rep, (unsigned)kMotion[m].start + k * kMotion[m].stride,
+            s2_put_bits(rep, (220u + kMotion[m].start) + k * kMotion[m].stride,
                         kMotion[m].width, (uint32_t)v);
         }
     }
@@ -1519,15 +1519,17 @@ int s2_send_input_report(void) {
      *   rep[3]: 0x80 LStick 0x40 Minus 0x20 ZL 0x10 L 0x08 Up 0x04 Left 0x02 Right 0x01 Down
      *   rep[4]: 0x10 C 0x08 GL 0x04 GR 0x02 Capture 0x01 Home
      */
-    static const struct { uint8_t bit; uint8_t idx; uint8_t mask; } kBtnMap[] = {
-        { 12u, 2u, 0x02u }, { 13u, 2u, 0x01u }, {  5u, 2u, 0x08u }, {  4u, 2u, 0x04u }, /* A B X Y */
-        { 11u, 2u, 0x10u }, { 15u, 2u, 0x20u }, {  0u, 2u, 0x40u }, {  2u, 2u, 0x80u }, /* R ZR + R3 */
-        { 10u, 3u, 0x10u }, { 14u, 3u, 0x20u }, {  3u, 3u, 0x40u }, {  1u, 3u, 0x80u }, /* L ZL - L3 */
-        {  9u, 3u, 0x08u }, {  8u, 3u, 0x01u }, {  7u, 3u, 0x04u }, {  6u, 3u, 0x02u }, /* U D L R */
-        { 17u, 4u, 0x01u }, { 16u, 4u, 0x02u }, { 26u, 4u, 0x08u }, { 25u, 4u, 0x04u }, /* Home Cap GL GR */
+    /* Source bit + 1, in ascending destination-bit order. Zero means unmapped. */
+    static const uint8_t kBtnMap[21] = {
+        14u, 13u, 5u, 6u, 12u, 16u, 1u, 3u,
+        9u, 7u, 8u, 10u, 11u, 15u, 4u, 2u,
+        18u, 17u, 26u, 27u, 0u,
     };
-    for (unsigned i = 0; i < sizeof(kBtnMap) / sizeof(kBtnMap[0]); i++) {
-        if (btn & (1u << kBtnMap[i].bit)) rep[kBtnMap[i].idx] |= kBtnMap[i].mask;
+    for (unsigned i = 0; i < sizeof(kBtnMap); i++) {
+        unsigned bit = kBtnMap[i];
+        if (bit != 0u && ((btn >> (bit - 1u)) & 1u)) {
+            rep[2u + (i >> 3)] |= (uint8_t)(1u << (i & 7u));
+        }
     }
     if ((trig >> 8) > 0x4du)   rep[2] |= 0x20u; /* Analog ZR */
     if ((trig & 0xffu) > 0x4du) rep[3] |= 0x20u; /* Analog ZL */
@@ -1637,21 +1639,21 @@ extern const uint8_t *stock_usb_cfg_desc(uint16_t *len);
 extern const uint8_t *stock_usb_hid_desc(uint16_t *len);
 extern const uint8_t *stock_usb_report_desc(uint16_t *len, uint8_t iface);
 
-/* Shared GET_DESCRIPTOR hook (hooks.s stubs pass idx in r2: 0 cfg, 1 dev, 4 HID, 5 report).
- * switch2 builds leave the string getters stock: the Pro 2 descriptors carry no string indices. */
+/* Shared GET_DESCRIPTOR hook (hooks.s passes idx in r2: 0 cfg, 1 dev, 2 HID, 3 report).
+ * Switch2 builds leave the string getters stock: the Pro 2 descriptors carry no string indices. */
 __attribute__((section(".cave.usbdesc"), noinline, used))
 const uint8_t *wired_usb_desc_hook(uint16_t *len, uint32_t iface, uint32_t idx) {
-    static const uint8_t *const kDesc[6] = {
-        s2_usb_cfg_desc, s2_usb_dev_desc, 0, 0, &s2_usb_cfg_desc[26], s2_usb_report_desc,
+    static const uint8_t *const kDesc[4] = {
+        s2_usb_cfg_desc, s2_usb_dev_desc, &s2_usb_cfg_desc[26], s2_usb_report_desc,
     };
-    static const uint8_t kLen[6] = { S2_USB_DESC_CFG_LEN, 18u, 0u, 0u, 9u, S2_USB_DESC_REPORT_LEN };
+    static const uint8_t kLen[4] = { S2_USB_DESC_CFG_LEN, 18u, 9u, S2_USB_DESC_REPORT_LEN };
     if (*(volatile uint8_t *)0x0084651bu != USB_MODE_SWITCH) {
         if (idx == 0u) return stock_usb_cfg_desc(len);
         if (idx == 1u) return stock_usb_dev_desc(len);
-        if (idx == 4u) return stock_usb_hid_desc(len);
+        if (idx == 2u) return stock_usb_hid_desc(len);
         return stock_usb_report_desc(len, (uint8_t)iface);
     }
-    if (idx == 5u) { /* like stock D-Input: a report descriptor fetch marks EP4 IN ready */
+    if (idx == 3u) { /* like stock D-Input: a report descriptor fetch marks EP4 IN ready */
         *(volatile uint8_t *)0x00846519u = 2u;
         *(volatile uint8_t *)0x0084651au = 2u;
     }

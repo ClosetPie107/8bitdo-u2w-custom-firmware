@@ -137,11 +137,19 @@ wired_usb_product_stub:
 #endif
     .global wired_usb_hid_stub
 wired_usb_hid_stub:
+#ifdef SW1_MODE
     tmovs   r2, #4
+#else
+    tmovs   r2, #2
+#endif
     tj      wired_usb_desc_hook
     .global wired_usb_report_stub
 wired_usb_report_stub:
+#ifdef SW1_MODE
     tmovs   r2, #5
+#else
+    tmovs   r2, #3
+#endif
     tj      wired_usb_desc_hook
 
 #ifndef SW1_MODE
@@ -209,6 +217,7 @@ _hook_phy_update:
     tjl     s2_phy_update_dispatch
 
     .section .cave.phy_update, "ax"
+    .global s2_phy_update_dispatch
 s2_phy_update_dispatch:
     /* r1 = opcode, r6 = validated, optionally decrypted LL header. */
     tcmp    r1, #0x18
