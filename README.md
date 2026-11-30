@@ -49,9 +49,9 @@ Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimat
 
   | Host | Recommended | Notes |
   | --- | --- | --- |
-  | Windows | Xbox mode, default `--xbox series` | Native XInput (Xbox app / Game Pass games), rumble. For Steam games the Stock 8BitDo mode also works. |
+  | Windows | Xbox mode, default `--xbox series` | Native XInput (Xbox app / Game Pass games), rumble. For Steam games, Stock 8BitDo mode also works and adds gyro and the 4 extra buttons (it is not XInput, so non-Steam games won't see it as an Xbox controller). |
   | Linux / Steam Deck | Stock 8BitDo mode, or Xbox mode with `--xbox elite` for separate paddles | Stock mode: Steam Input gets gyro and all 4 extra buttons (see the PnP ID fix above). `--xbox elite`: Steam/SDL show the paddles as P1–P4 once they may read the raw HID device; install [`tools/udev/61-u2w-xbox-elite.rules`](tools/udev/61-u2w-xbox-elite.rules) (Steam's own rules only cover the real Elite 2's `045e:0b22`), see below. The default `--xbox series` identity also works (`hid-microsoft`, rumble, Steam) but has no paddle fields; assign the paddles with the **Map** button. |
-  | macOS / iOS / iPadOS / tvOS | Xbox mode, `--xbox elite` | Separate paddles P1–P4 and rumble via GameController. With the default identity it is a standard Xbox controller (no paddles). On iPadOS 15 the paddles work in apps (verified with Steam Link) but are not listed in Settings → Game Controller, because iPadOS 15 marks them non-remappable. |
+  | macOS / iOS / iPadOS / tvOS | Xbox mode, `--xbox elite` | Separate paddles P1–P4 and rumble via GameController. With the default identity it is a standard Xbox controller (no paddles). On iPadOS 15 the paddles work in apps (verified with Steam Link) but are not listed in Settings → Game Controller, because iPadOS 15 marks them non-remappable. For Steam games on macOS, Stock 8BitDo mode should also work (untested). |
   | Switch 2 | Switch 2 mode | |
 
   Linux paddle access for `--xbox elite`:
