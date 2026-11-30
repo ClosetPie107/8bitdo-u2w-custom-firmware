@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Build the public dist/ patch for one variant with both Xbox BLE identities.
 
-Runs build.py twice (Apple Elite default build and --xbox-series), keeps the
+Runs build.py twice (Elite default build and --xbox-series), keeps the
 sections both builds share once, and stores the differing sections per choice
-under "options" -> "xbox". tools/flash.py picks one with --xbox windows|apple
-(default windows). Both choices are replayed onto stock and checked against the
+under "options" -> "xbox". tools/flash.py picks one with --xbox series|elite
+(default series). Both choices are replayed onto stock and checked against the
 images build.py produced.
 """
 from __future__ import annotations
@@ -22,8 +22,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from u2w_boot import apply_patch_file, load_stock_image, sha256  # noqa: E402
 
-CHOICES = {"windows": ["--xbox-series"], "apple": []}
-DEFAULT = "windows"
+CHOICES = {"series": ["--xbox-series"], "elite": []}
+DEFAULT = "series"
 
 
 def build(base: Path, variant: str, extra: list[str], out: Path) -> dict:

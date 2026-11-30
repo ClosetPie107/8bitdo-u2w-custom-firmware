@@ -1,5 +1,5 @@
 # Let Steam / SDL read the raw HID reports of the U2W Xbox BLE mode built with
-# `tools/flash.py --xbox apple` (Xbox Elite Series 2, 045e:0b05), so the four
+# `tools/flash.py --xbox elite` (Xbox Elite Series 2, 045e:0b05), so the four
 # paddles show up as separate buttons. Steam's 60-steam-input.rules only cover
 # the real Elite 2's BLE ID 045e:0b22.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", KERNELS=="*045E:0B05*", MODE="0660", TAG+="uaccess"

@@ -178,9 +178,9 @@
   ],
   "options": {
     "xbox": {
-      "default": "windows",
+      "default": "series",
       "choices": {
-        "windows": {
+        "series": {
           "sections": [
             {
               "name": ".elite_stack_top",
@@ -205,7 +205,7 @@
           ],
           "patched_image_sha256": "cfe2852b1a4e8b6b18c3f205c78d898f2b6ca1a2a5fef25eeb7fee974693d476"
         },
-        "apple": {
+        "elite": {
           "sections": [
             {
               "name": ".elite_stack_top",

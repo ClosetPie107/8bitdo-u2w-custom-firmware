@@ -82,9 +82,9 @@ def main() -> int:
     )
     ap.add_argument(
         "--xbox",
-        choices=("windows", "apple"),
-        help="Xbox BLE mode identity: windows = Xbox Series X|S (native XInput on "
-        "Windows; default), apple = Xbox Elite Series 2 with separate paddles on Apple devices",
+        choices=("series", "elite"),
+        help="Xbox BLE mode identity: series = Xbox Series X|S (default; native XInput on "
+        "Windows), elite = Xbox Elite Series 2 with separate paddles (macOS/iOS apps, Steam)",
     )
     ap.add_argument("--path", help="select a specific hidraw path")
     ap.add_argument(

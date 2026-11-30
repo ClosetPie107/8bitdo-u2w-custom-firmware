@@ -15,7 +15,7 @@ Unofficial open-source custom firmware patches for **8BitDo Ultimate 2** hardwar
 
 ## Ultimate 2 Wireless Controller (Telink TLSR8258, v1.10)
 
-Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimate 2 Wireless** (`VID 0x2DC8`, `PID 0x6012`, stock firmware **v1.10**), adding native **Nintendo Switch 2 Pro Controller BLE** support, **4 universal Bluetooth device slots**, an **Xbox BLE mode** (Xbox Series X|S for native Windows XInput by default, or Xbox Elite Series 2 with paddles for Apple devices), **wired USB Nintendo Switch modes** (Pro Controller 2 on Switch 2, or Switch 1 Pro Controller with the Switch 1 build) with automatic console detection, and **persistent Bluetooth/2.4G/wired mode memory** while keeping stock 8BitDo Bluetooth, 2.4G dongle, and USB modes intact.
+Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimate 2 Wireless** (`VID 0x2DC8`, `PID 0x6012`, stock firmware **v1.10**), adding native **Nintendo Switch 2 Pro Controller BLE** support, **4 universal Bluetooth device slots**, an **Xbox BLE mode** (Xbox Series X|S for native Windows XInput by default, or Xbox Elite Series 2 with separate paddles), **wired USB Nintendo Switch modes** (Pro Controller 2 on Switch 2, or Switch 1 Pro Controller with the Switch 1 build) with automatic console detection, and **persistent Bluetooth/2.4G/wired mode memory** while keeping stock 8BitDo Bluetooth, 2.4G dongle, and USB modes intact.
 
 > [!WARNING]
 > **Flashing custom firmware carries risk.**
@@ -43,19 +43,18 @@ Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimat
 - **Linux / Steam Input Bluetooth PnP ID fix:**
   - Fixes stock v1.10's invalid BLE PnP ID Vendor Source byte (`0x12` → `0x02`) so Linux BlueZ properly exposes `2dc8:6012`, allowing Steam's `udev` rules (`60-steam-input.rules`) to grant `hidraw` access for native Steam Input gyro and all 4 extra buttons (`L4`, `R4`, `PL`, `PR`) over Bluetooth
 - **Xbox BLE mode (`8BitDo Ultimate 2 Xbox`), chosen when flashing with `--xbox`:**
-  - **`--xbox windows` (default): Xbox Series X|S (`045e:0b13`).** Native **XInput on Windows** over Bluetooth (Xbox app / Game Pass and other XInput-only games, no dongle needed), with rumble and battery level. Also recognized as an Xbox controller by macOS/iOS, Linux and Steam. Its report has no paddle or motion fields, so assign the rear paddles to other buttons with the controller's **Map** button. Descriptor based on [Mystfit/ESP32-BLE-CompositeHID](https://github.com/Mystfit/ESP32-BLE-CompositeHID).
-  - **`--xbox apple`: Xbox Elite Series 2 (`045e:0b05`)** with the [8bitdo-ultimate-toolkit](https://github.com/craigmdennis/8bitdo-ultimate-toolkit/blob/u2w-xbox-rumble/u2w_xbox/README.md) report format. Exposes **rumble** (Apple Core Haptics quadratic and SDL linear scaling), **battery level** and **all 4 independent paddles (`P1`–`P4`)** to apps using Apple's GameController framework (verified on recent macOS/tvOS; iPadOS 15 recognizes it as an Xbox controller but shows no paddles), and keeps live 6-axis IMU bytes in the 39-byte raw HID report tail (`bytes 23–34`) for raw-HID-aware apps. On Windows this identity is a generic HID gamepad (no XInput).
+  - **`--xbox series` (default): Xbox Series X|S (`045e:0b13`).** Native **XInput on Windows** over Bluetooth (Xbox app / Game Pass and other XInput-only games, no dongle needed), with rumble and battery level. Also recognized as an Xbox controller by macOS/iOS, Linux and Steam. Its report has no paddle or motion fields, so assign the rear paddles to other buttons with the controller's **Map** button. Descriptor based on [Mystfit/ESP32-BLE-CompositeHID](https://github.com/Mystfit/ESP32-BLE-CompositeHID).
+  - **`--xbox elite`: Xbox Elite Series 2 (`045e:0b05`)** with the [8bitdo-ultimate-toolkit](https://github.com/craigmdennis/8bitdo-ultimate-toolkit/blob/u2w-xbox-rumble/u2w_xbox/README.md) report format. Exposes **rumble** (Apple Core Haptics quadratic and SDL linear scaling), **battery level** and **all 4 independent paddles (`P1`–`P4`)** to apps using Apple's GameController framework and to Steam/SDL (verified on macOS/tvOS, iPadOS 15 and Linux Steam), and keeps live 6-axis IMU bytes in the 39-byte raw HID report tail (`bytes 23–34`) for raw-HID-aware apps. On Windows this identity is a generic HID gamepad (no XInput).
 - **Which Bluetooth mode to use:**
 
   | Host | Recommended | Notes |
   | --- | --- | --- |
-  | Windows | Xbox mode, default `--xbox windows` | Native XInput (Xbox app / Game Pass games), rumble. For Steam games the Stock 8BitDo mode also works. |
-  | Linux / Steam Deck | Stock 8BitDo mode, or Xbox mode with `--xbox apple` for separate paddles | Stock mode: Steam Input gets gyro and all 4 extra buttons (see the PnP ID fix above). `--xbox apple`: Steam/SDL show the paddles as P1–P4 once they may read the raw HID device; install [`tools/udev/61-u2w-xbox-elite.rules`](tools/udev/61-u2w-xbox-elite.rules) (Steam's own rules only cover the real Elite 2's `045e:0b22`), see below. The default `--xbox windows` identity also works (`hid-microsoft`, rumble, Steam) but has no paddle fields; assign the paddles with the **Map** button. |
-  | macOS / tvOS | Xbox mode, `--xbox apple` | Separate paddles P1–P4 and rumble via GameController. With the default identity it is a standard Xbox controller (no paddles). |
-  | iPadOS 15 | Either Xbox identity | Recognized as an Xbox controller; no separate paddles with either identity. |
+  | Windows | Xbox mode, default `--xbox series` | Native XInput (Xbox app / Game Pass games), rumble. For Steam games the Stock 8BitDo mode also works. |
+  | Linux / Steam Deck | Stock 8BitDo mode, or Xbox mode with `--xbox elite` for separate paddles | Stock mode: Steam Input gets gyro and all 4 extra buttons (see the PnP ID fix above). `--xbox elite`: Steam/SDL show the paddles as P1–P4 once they may read the raw HID device; install [`tools/udev/61-u2w-xbox-elite.rules`](tools/udev/61-u2w-xbox-elite.rules) (Steam's own rules only cover the real Elite 2's `045e:0b22`), see below. The default `--xbox series` identity also works (`hid-microsoft`, rumble, Steam) but has no paddle fields; assign the paddles with the **Map** button. |
+  | macOS / iOS / iPadOS / tvOS | Xbox mode, `--xbox elite` | Separate paddles P1–P4 and rumble via GameController. With the default identity it is a standard Xbox controller (no paddles). On iPadOS 15 the paddles work in apps (verified with Steam Link) but are not listed in Settings → Game Controller, because iPadOS 15 marks them non-remappable. |
   | Switch 2 | Switch 2 mode | |
 
-  Linux paddle access for `--xbox apple`:
+  Linux paddle access for `--xbox elite`:
   ```bash
   sudo cp tools/udev/61-u2w-xbox-elite.rules /etc/udev/rules.d/
   sudo udevadm control --reload && sudo udevadm trigger
@@ -125,7 +124,7 @@ This will:
 ### 3. Flash the Controller
 ```bash
 python3 tools/flash.py --execute                 # Xbox BLE mode as Xbox Series X|S (Windows XInput)
-python3 tools/flash.py --xbox apple --execute    # Xbox BLE mode as Xbox Elite Series 2 (Apple paddles)
+python3 tools/flash.py --xbox elite --execute    # Xbox BLE mode as Xbox Elite Series 2 (separate paddles)
 ```
 The flasher prints which `--xbox` choice it applied; see **Xbox BLE mode** under Features. To switch later, flash again with the other choice and re-pair the Xbox slot (Windows caches the controller's identity, so remove the old pairing first).
 Wait ~15–25 seconds until you see `SUCCESS: ... sector(s) flashed and verified`. Header sector `0x5000` is always programmed last, and every sector is read back and verified immediately after writing.
@@ -135,7 +134,7 @@ Wait ~15–25 seconds until you see `SUCCESS: ... sector(s) flashed and verified
 2. Hold **Home** to power off if needed, then pick a slot:
    - **Switch 2:** power on with **Home + Right** (or **Home + Y**), open **Controllers → Change Grip/Order** on Switch 2, and hold **Pair** until it pairs. *(If upgrading from an older version without universal slots, a one-time Switch 2 re-pair is needed because Switch 2 now uses its own slot MAC.)*
    - **PC / Steam Deck (Stock 8BitDo):** power on with **Home + Up** or **Home + Down** (or **Home + B**), then hold **Pair**.
-   - **Xbox BLE (Windows XInput, or Apple with `--xbox apple`):** power on with **Home + Left** (or **Home + X**), then hold **Pair** (`8BitDo Ultimate 2 Xbox`).
+   - **Xbox BLE (`--xbox series` or `--xbox elite`):** power on with **Home + Left** (or **Home + X**), then hold **Pair** (`8BitDo Ultimate 2 Xbox`).
 3. Once paired, pressing **Home** reconnects to the last-used slot (and wakes Switch 2), or **Home + D-pad** switches directly to any saved slot.
 
 ## Upgrading or Restoring Stock v1.10
@@ -170,7 +169,7 @@ cc -std=gnu99 -Wall -Wextra -Werror -DHOST_TEST \
 /tmp/test_elite
 python3 patches/u2w/test_csa2.py
 
-# Build a patched image (Apple Elite Xbox mode by default; add --xbox-series for Windows XInput)
+# Build a patched image (Xbox Elite identity by default; add --xbox-series for Xbox Series X|S)
 python3 patches/u2w/build.py --base backups/u2w-stock-v1.10.image.bin --variant switch2
 
 # Regenerate dist/ with both --xbox choices (builds both, replays and verifies each)
@@ -198,7 +197,7 @@ MIT — see [LICENSE](LICENSE).
 
 ### 8BitDo Firmware, Bootloader & Flashing
 - [craigmdennis/8bitdo-ultimate-toolkit](https://github.com/craigmdennis/8bitdo-ultimate-toolkit/blob/u2w-xbox-rumble/u2w_xbox/README.md) — Xbox Elite Series 2 (`045e:0b05`) BLE identity, 39-byte HID report layout, paddle mapping, and Core Haptics / SDL rumble scaling reference
-- [Mystfit/ESP32-BLE-CompositeHID](https://github.com/Mystfit/ESP32-BLE-CompositeHID) — Xbox Series X|S (model 1914, `045e:0b13`) BLE HID descriptor and 16-byte report used by `--xbox windows`; [WikDra/esp32-hid-gamepad-bridge](https://github.com/WikDra/esp32-hid-gamepad-bridge) and [lemmingDev/ESP32-BLE-Gamepad](https://github.com/lemmingDev/ESP32-BLE-Gamepad) — Windows `xinputhid` BLE PID allowlist (`0b13`, `0b20`–`0b27`)
+- [Mystfit/ESP32-BLE-CompositeHID](https://github.com/Mystfit/ESP32-BLE-CompositeHID) — Xbox Series X|S (model 1914, `045e:0b13`) BLE HID descriptor and 16-byte report used by `--xbox series`; [WikDra/esp32-hid-gamepad-bridge](https://github.com/WikDra/esp32-hid-gamepad-bridge) and [lemmingDev/ESP32-BLE-Gamepad](https://github.com/lemmingDev/ESP32-BLE-Gamepad) — Windows `xinputhid` BLE PID allowlist (`0b13`, `0b20`–`0b27`)
 - [sibwase/8BitDo-U2W-Enhanced](https://github.com/sibwase/8BitDo-U2W-Enhanced) (PR #6 by Sultan Mahmudov) — Switch 1 Pro Controller BLE HOGP (`057e:2009`) emulation (`sw1_gatt.c`, `sw1_proto.c`, `test_sw1_proto.c`) adapted as `--variant switch1`
 - [Crazyawk/8bitdo-ultimate2c-macos-rumble](https://github.com/Crazyawk/8bitdo-ultimate2c-macos-rumble) — Field-tested Telink `0x3208` boot-mode backup and flashing protocol (HID report ID `5`, class-`05` read/erase/write/reset framing)
 - [ascendedent/8bitdo-Linux-Software](https://github.com/ascendedent/8bitdo-Linux-Software) — Ultimate 2 protocol framing, device IDs, and report-`81` / `0x0005` firmware notes
