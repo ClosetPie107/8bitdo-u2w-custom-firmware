@@ -4,6 +4,20 @@
 #include <stdint.h>
 #include "s2_state.h"
 
+#ifdef HOST_TEST
+#include <string.h>
+extern volatile uint8_t g_elite_test_mode_latch, g_elite_test_output_report_ref;
+#define ELITE_MODE_LATCH g_elite_test_mode_latch
+#define ELITE_OUTPUT_REPORT_REF g_elite_test_output_report_ref
+#define elite_copy(dst, src, len) memcpy((dst), (src), (len))
+#else
+extern void stock_copy_bytes(void *dst, const void *src, unsigned len);
+#define ELITE_MODE_LATCH S2_STOCK_BT
+/* First byte of the initialized stock HID Output Report Reference. */
+#define ELITE_OUTPUT_REPORT_REF (*(volatile uint8_t *)0x00845a14u)
+#define elite_copy(dst, src, len) stock_copy_bytes((dst), (src), (len))
+#endif
+
 #define ELITE_REPORT_SIZE 38u
 
 void elite_pack_report(uint8_t out[38], const uint8_t stock[33]) {
@@ -15,45 +29,59 @@ void elite_pack_report(uint8_t out[38], const uint8_t stock[33]) {
         out[8u + i * 2u] = (uint8_t)((trigger << 2) | (trigger >> 6));
         out[9u + i * 2u] = trigger >> 6;
     }
-    out[12] = stock[0] < 8u ? stock[0] + 1u : 0u;
+    unsigned hat = stock[0];
+    if (hat < 8u) ++hat;
+    else hat = 0u;
+    out[12] = hat;
     out[13] = stock[7] & 0xdbu;
     out[14] = stock[8] & 0x7cu;
     for (unsigned i = 15u; i < ELITE_REPORT_SIZE; ++i) out[i] = 0u;
     /* P1 = R4, P2 = PR, P3 = L4, P4 = PL. Profile byte stays zero. */
-    out[16] = ((stock[9] & 2u) >> 1) | ((stock[7] & 4u) >> 1)
-            | ((stock[9] & 1u) << 2) | ((stock[7] & 32u) >> 2);
-    for (unsigned i = 0; i < 12u; ++i) out[22u + i] = stock[14u + i];
+    unsigned extra = stock[9], buttons = stock[7];
+    out[16] = (((extra & 2u) | (buttons & 4u)) >> 1)
+            | (((extra & 1u) | ((buttons & 32u) >> 4)) << 2);
+    /* The notification hook supplies a separate output buffer. */
+    elite_copy(out + 22, stock + 14, 12u);
 }
 
-static uint8_t elite_motor_scale(uint8_t strength, uint8_t loop_count) {
-    if (strength > 100u) strength = 100u;
-    if (loop_count) {
-        unsigned amplitude = ((uint32_t)strength * 164u) >> 6;
-        return amplitude > 255u ? 255u : (uint8_t)amplitude;
-    }
+static unsigned elite_motor_scale(unsigned strength, unsigned loop_count) {
+    if (strength >= 100u) return 255u;
+    if (loop_count) return (strength * 164u) >> 6;
 
-    /* Apple sends 100 * intensity^2. Recover the nearest 8-bit amplitude. */
-    uint32_t scaled_square = (uint32_t)strength * 2601u;
+    /* Apple sends strength = 100 * intensity^2. For an amplitude to round
+     * up to candidate, (2 * candidate - 1)^2 must be <= strength * 51^2.
+     */
+    unsigned scaled_square = strength * 2601u;
     unsigned root = 0u;
     for (unsigned bit = 128u; bit; bit >>= 1) {
-        unsigned candidate = root | bit;
-        if (candidate * candidate <= scaled_square / 4u) root = candidate;
+        unsigned candidate = root + bit;
+        unsigned midpoint = 2u * candidate - 1u;
+        if (midpoint * midpoint <= scaled_square) root = candidate;
     }
-    unsigned midpoint = 2u * root + 1u;
-    return (uint8_t)(root + (scaled_square >= midpoint * midpoint));
+    return root;
 }
 
+#ifndef HOST_TEST
+static
+#endif
 int elite_decode_rumble(const uint8_t *p, uint8_t motors[2]) {
     /* The stock ATT callback receives a packet with its value at byte 9. */
     if (p[2] != 11u || p[3] != 0u) return 0;
-    uint8_t left = p[10] > p[12] ? p[10] : p[12];
-    uint8_t right = p[11] > p[13] ? p[11] : p[13];
+    unsigned left = p[10];
+    if (left < p[12]) left = p[12];
+    unsigned right = p[11];
+    if (right < p[13]) right = p[13];
     motors[0] = elite_motor_scale(left, p[16]);
     motors[1] = elite_motor_scale(right, p[16]);
     return 1;
 }
 
-#ifndef HOST_TEST
+#ifdef HOST_TEST
+unsigned elite_test_motor_scale(uint8_t strength, uint8_t loop_count) {
+    return elite_motor_scale(strength, loop_count);
+}
+#endif
+
 extern int stock_gatt_notify(uint16_t conn, uint16_t handle, const uint8_t *value, int len);
 extern int stock_ble_rumble(void *p);
 extern void stock_set_rumble(uint8_t left, uint8_t right, uint8_t duration);
@@ -78,46 +106,62 @@ const uint8_t elite_scan_rsp[28] = "\x17\x09" "8BitDo Ultimate 2 Xbox";
  * Push/Pop pairs bring the Elite map to 113 bytes with explicit Logical Min
  * on sticks (0), hat switch (1..8, 0=null), and buttons (0..1), and 10-bit
  * trigger max (0..1023) so Linux hid-generic decodes them accurately.
+ * Keep the map and PnP ID together to share flash alignment padding.
  */
-static const uint8_t elite_hid_map[113] = {
-    0x06,0x01,0x00, 0x09,0x05, 0xa1,0x01, 0x85,0x01,
-    0x09,0x30, 0x09,0x31, 0x09,0x32, 0x09,0x35, 0x15,0x00, 0x26,0xff,0xff,
-    0x95,0x04, 0x75,0x10, 0x81,0x02,
-    0x05,0x02, 0x09,0xc5, 0x09,0xc4, 0x26,0xff,0x03, 0x95,0x02, 0x75,0x10, 0x81,0x02,
-    0x05,0x01, 0x09,0x39, 0x15,0x01, 0x25,0x08, 0x95,0x01, 0x75,0x04, 0x81,0x42,
-    0x95,0x01, 0x75,0x04, 0x81,0x03,
-    0x05,0x09, 0x19,0x01, 0x29,0x10, 0x15,0x00, 0x25,0x01, 0x95,0x10, 0x75,0x01, 0x81,0x02,
-    0x06,0x00,0xff, 0x09,0x01, 0x75,0x08, 0x95,0x17, 0x81,0x02,
-    0x05,0x0f, 0x09,0x21, 0x85,0x03, 0x09,0x70, 0x75,0x08, 0x95,0x08, 0x91,0x02,
-    0xa4,0xb4, 0xa4,0xb4, 0xa4,0xb4, 0xa4,0xb4,
-    0xc0,
+static const struct {
+    uint8_t map[113];
+    uint8_t pnp[7];
+} elite_hid = {
+    .map = {
+        0x06,0x01,0x00, 0x09,0x05, 0xa1,0x01, 0x85,0x01,
+        0x09,0x30, 0x09,0x31, 0x09,0x32, 0x09,0x35, 0x15,0x00, 0x26,0xff,0xff,
+        0x95,0x04, 0x75,0x10, 0x81,0x02,
+        0x05,0x02, 0x09,0xc5, 0x09,0xc4, 0x26,0xff,0x03, 0x95,0x02, 0x75,0x10, 0x81,0x02,
+        0x05,0x01, 0x09,0x39, 0x15,0x01, 0x25,0x08, 0x95,0x01, 0x75,0x04, 0x81,0x42,
+        0x95,0x01, 0x75,0x04, 0x81,0x03,
+        0x05,0x09, 0x19,0x01, 0x29,0x10, 0x15,0x00, 0x25,0x01, 0x95,0x10, 0x75,0x01, 0x81,0x02,
+        0x06,0x00,0xff, 0x09,0x01, 0x75,0x08, 0x95,0x17, 0x81,0x02,
+        0x05,0x0f, 0x09,0x21, 0x85,0x03, 0x09,0x70, 0x75,0x08, 0x95,0x08, 0x91,0x02,
+        0xa4,0xb4, 0xa4,0xb4, 0xa4,0xb4, 0xa4,0xb4,
+        0xc0,
+    },
+    .pnp = {2u, 0x5eu, 0x04u, 0x05u, 0x0bu, 1u, 0u},
 };
-static const uint8_t elite_hid_pnp[] = {2u, 0x5eu, 0x04u, 0x05u, 0x0bu, 1u, 0u};
 
 void elite_gatt_init(void) {
-    uint8_t elite = S2_STOCK_BT >= S2_BT_ELITE_LATCH;
-    const uint8_t *map = elite ? elite_hid_map : stock_hid_map;
-    const uint8_t *pnp = elite ? elite_hid_pnp : stock_hid_pnp;
-    const uint8_t *name = elite ? elite_scan_rsp + 2 : stock_hid_name;
-    for (unsigned i = 0; i < sizeof(elite_map_ram); ++i) elite_map_ram[i] = map[i];
-    for (unsigned i = 0; i < sizeof(elite_pnp_ram); ++i) elite_pnp_ram[i] = pnp[i];
+    const uint8_t *map, *pnp, *name;
+    unsigned report_ref;
+    if (ELITE_MODE_LATCH >= S2_BT_ELITE_LATCH) {
+        map = elite_hid.map;
+        pnp = elite_hid.pnp;
+        name = elite_scan_rsp + 2;
+        report_ref = 3u;
+    } else {
+        map = stock_hid_map;
+        pnp = stock_hid_pnp;
+        name = stock_hid_name;
+        report_ref = 5u;
+    }
+    elite_copy(elite_map_ram, map, sizeof(elite_map_ram));
+    elite_copy(elite_pnp_ram, pnp, sizeof(elite_pnp_ram));
     elite_pnp_ram[0] = 2u; /* Fix stock 0x12 Vendor ID Source typo so BlueZ parses 2dc8:6012 */
-    for (unsigned i = 0; i < sizeof(elite_name_ram); ++i) elite_name_ram[i] = name[i];
-    /* First byte of the initialized stock HID Output Report Reference. */
-    *(volatile uint8_t *)0x00845a14u = elite ? 3u : 5u;
+    elite_copy(elite_name_ram, name, sizeof(elite_name_ram));
+    ELITE_OUTPUT_REPORT_REF = report_ref;
 }
 
 int elite_notify_hook(uint16_t conn, uint16_t handle, const uint8_t *value, int len) {
-    if (S2_STOCK_BT < S2_BT_ELITE_LATCH) return stock_gatt_notify(conn, handle, value, len);
     uint8_t report[ELITE_REPORT_SIZE];
-    elite_pack_report(report, value);
-    return stock_gatt_notify(conn, handle, report, sizeof(report));
+    if (ELITE_MODE_LATCH >= S2_BT_ELITE_LATCH) {
+        elite_pack_report(report, value);
+        value = report;
+        len = sizeof(report);
+    }
+    return stock_gatt_notify(conn, handle, value, len);
 }
 
 int elite_rumble_hook(void *p) {
-    if (S2_STOCK_BT < S2_BT_ELITE_LATCH) return stock_ble_rumble(p);
+    if (ELITE_MODE_LATCH < S2_BT_ELITE_LATCH) return stock_ble_rumble(p);
     uint8_t motors[2];
     if (elite_decode_rumble(p, motors)) stock_set_rumble(motors[0], motors[1], 0u);
     return 0;
 }
-#endif
