@@ -101,7 +101,8 @@ extern int  stock_usb_vbus_poll(int update);
 extern void stock_usb_out(const uint8_t *buf, uint32_t len);
 extern int  stock_usb_ep4_send(const uint8_t *buf, uint32_t len, uint8_t report_id);
 extern void stock_set_rumble(uint8_t left, uint8_t right, uint8_t duration);
-extern int  elite_notify_hook(uint32_t conn, uint32_t handle, const uint8_t *value, int len);
+/* Fixed entry stubs at the start of .cave_elite (hooks.s). */
+extern int  elite_entry_notify(uint32_t conn, uint32_t handle, const uint8_t *value, int len);
 extern uint8_t stock_is_non_ble(void);
 /* Peer MCU UART request: cmd, payload, payload length, reply callback (Thumb address), arg. */
 extern int  stock_uart_request(uint8_t cmd, const uint8_t *payload, uint32_t len, const void *cb, uint32_t arg);
@@ -321,7 +322,7 @@ void ble_init_hook(void) {
 /* Hooked at 0xd59a (replaces `tjl 0xd75c`) */
 void s2_gatt_init_hook(void) {
     if (S2_STOCK_BT) {
-        elite_gatt_init();
+        elite_entry_gatt_init();
         stock_gatt_init();
         return;
     }
@@ -667,7 +668,7 @@ int s2_dinput_notify_hook(uint32_t conn, uint32_t handle, const uint8_t *value, 
     if (USB_REGS[3] == USB_MODE_DINPUT && USB_REGS[12]) {
         return stock_usb_ep4_send(value, 33u, 1u);
     }
-    return elite_notify_hook(conn, handle, value, len);
+    return elite_entry_notify(conn, handle, value, len);
 }
 
 /* Hooked at 0x13b0e (replaces `tjl 0x10ea0`). */

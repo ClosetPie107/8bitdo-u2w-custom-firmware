@@ -323,6 +323,7 @@ uint8_t s2_resolve_bt_boot(s2_bt_boot_t *b, uint8_t dpad, uint8_t face);
 void s2_erase_smp_slot(uint32_t addr);
 void s2_derive_slot_mac(uint8_t mac[6], uint8_t bt_slot, uint8_t mac_gen);
 void elite_gatt_init(void);
+void elite_entry_gatt_init(void); /* fixed stub at the start of .cave_elite */
 #ifdef S2_BOND_DIAGNOSTICS
 void s2_save_bond_diagnostics(void);
 #endif

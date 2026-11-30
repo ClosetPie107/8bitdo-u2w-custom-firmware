@@ -14,6 +14,9 @@ SECTIONS
     .elite_stack_top 0x000000d4 : { LONG(elite_hidmap_ram) }
 
     .cave_elite 0x0001c75c : {
+        KEEP(*(.elite_entry))
+        . = ALIGN(4);
+        KEEP(*elite.o(.elite_fixed))
         *elite.o(.text .text.*)
         . = ALIGN(4);
         *elite.o(.rodata .rodata.*)
@@ -116,7 +119,7 @@ SECTIONS
 
     .elite_name_ptr 0x0001b61c : { LONG(elite_name_ram) }
     .elite_pnp_ptr 0x0001b724 : { LONG(elite_pnp_ram) }
-    .elite_rumble_ptr 0x0001b8f0 : { LONG(elite_rumble_hook + 1) }
+    .elite_rumble_ptr 0x0001b8f0 : { LONG(elite_entry_rumble + 1) }
     .elite_map_len 0x0001b92c : { KEEP(*(.elite_map_len)) }
     .elite_map_ptr 0x0001b934 : { LONG(elite_hidmap_reserve ? elite_hidmap_ram : elite_map_ram) }
     .wired_dinput_desc 0x0001bc8c : { *(.wired_dinput_desc) }

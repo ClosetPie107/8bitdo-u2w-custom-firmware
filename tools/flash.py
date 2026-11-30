@@ -34,6 +34,7 @@ from u2w_boot import (
     WRITE_CHUNK,
     BootPad,
     apply_patch_file,
+    patch_options,
     atomic_write_bytes,
     expected_sector_bytes,
     find_boot_device,
@@ -78,6 +79,12 @@ def main() -> int:
         type=Path,
         default=DEFAULT_BACKUP,
         help=f"where to save stock v1.10 app backup before flashing (default: {DEFAULT_BACKUP.relative_to(ROOT)})",
+    )
+    ap.add_argument(
+        "--xbox",
+        choices=("windows", "apple"),
+        help="Xbox BLE mode identity: windows = Xbox Series X|S (native XInput on "
+        "Windows; default), apple = Xbox Elite Series 2 with separate paddles on Apple devices",
     )
     ap.add_argument("--path", help="select a specific hidraw path")
     ap.add_argument(
@@ -186,8 +193,12 @@ def main() -> int:
             )
             print(f"mode: FLASH custom image {args.image}")
         else:
-            target = apply_patch_file(stock, args.patch)
+            opts = {"xbox": args.xbox} if args.xbox else None
+            target = apply_patch_file(stock, args.patch, opts)
             print(f"mode: PATCH & FLASH using {args.patch}")
+            for name, (default, choices) in patch_options(args.patch).items():
+                chosen = (opts or {}).get(name, default)
+                print(f"option --{name}: {chosen} (choices: {', '.join(choices)}; default {default})")
 
         print(f"target app SHA-256: {sha256(target)}")
 

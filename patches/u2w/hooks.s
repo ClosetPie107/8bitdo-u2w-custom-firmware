@@ -71,7 +71,7 @@ _hook_input_report:
 
 #ifdef S2_BOND_DIAGNOSTICS
     .section .hook_elite_notify, "ax"
-    tjl     elite_notify_hook
+    tjl     elite_entry_notify
 #else
     .section .hook_elite_notify, "ax"
     tjl     s2_dinput_notify_hook
@@ -241,3 +241,17 @@ s2_phy_update_dispatch:
     .word   0x00016deb
 .Lll_features:
     .word   0x00844a04
+
+/* Fixed Elite entry points at the start of .cave_elite. The main cave and the
+ * fixed hooks call these, so the Apple (default) and --xbox-series variants of
+ * .cave_elite can be swapped without touching any other section. */
+    .section .elite_entry, "ax"
+    .global elite_entry_gatt_init
+elite_entry_gatt_init:
+    tj      elite_gatt_init
+    .global elite_entry_notify
+elite_entry_notify:
+    tj      elite_notify_hook
+    .global elite_entry_rumble
+elite_entry_rumble:
+    tj      elite_rumble_hook

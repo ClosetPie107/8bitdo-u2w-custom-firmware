@@ -256,20 +256,49 @@ def drain_hid_input(dev, report_size: int = REPORT_SIZE, max_packets: int = 64) 
                 break
 
 
-def apply_patch_file(stock: bytes, patch_path: Path) -> bytes:
-    """Apply a redistribution-safe u2w-telink-patch-v1 JSON file onto stock v1.10."""
+def patch_options(patch_path: Path) -> dict[str, tuple[str, list[str]]]:
+    """Return {option: (default, [choices])} declared by a patch file."""
+    doc = json.loads(patch_path.read_text())
+    return {
+        name: (opt["default"], list(opt["choices"]))
+        for name, opt in (doc.get("options") or {}).items()
+    }
+
+
+def apply_patch_file(
+    stock: bytes, patch_path: Path, options: dict[str, str] | None = None
+) -> bytes:
+    """Apply a redistribution-safe u2w-telink-patch-v1 JSON file onto stock v1.10.
+
+    A patch may declare "options": {name: {"default": choice, "choices": {choice:
+    {"sections": [...], "patched_image_sha256": ...}}}}. The chosen sections are
+    applied on top of the shared ones and the image must match that choice's hash.
+    """
     doc = json.loads(patch_path.read_text())
     if doc.get("format") != "u2w-telink-patch-v1":
         raise ValueError(f"unsupported patch format: {doc.get('format')!r}")
     if doc.get("base_image_sha256") != sha256(stock):
         raise ValueError("stock image SHA-256 does not match patch base_image_sha256")
     expected = doc.get("patched_image_sha256")
-    if not isinstance(expected, str) or len(expected) != 64:
-        raise ValueError("patch file is missing a valid 64-char patched_image_sha256")
 
     sections = doc.get("sections")
     if not isinstance(sections, list) or not sections:
         raise ValueError("patch file has no sections")
+    declared = doc.get("options") or {}
+    requested = dict(options or {})
+    for name in requested:
+        if name not in declared:
+            raise ValueError(f"patch file has no option {name!r}")
+    sections = list(sections)
+    for name, opt in declared.items():
+        choice = requested.get(name, opt.get("default"))
+        choices = opt.get("choices") or {}
+        if choice not in choices:
+            raise ValueError(f"option {name}: unknown choice {choice!r} (have {sorted(choices)})")
+        sections += choices[choice]["sections"]
+        expected = choices[choice]["patched_image_sha256"]
+    if not isinstance(expected, str) or len(expected) != 64:
+        raise ValueError("patch file is missing a valid 64-char patched_image_sha256")
 
     buf = bytearray(stock)
     seen_names: set[str] = set()
