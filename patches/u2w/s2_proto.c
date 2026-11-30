@@ -1292,7 +1292,7 @@ static int32_t s2_clamp_i32(int32_t v, int32_t lo, int32_t hi) {
     return v;
 }
 
-static void s2_pack_motion(uint8_t rep[63]) {
+static void s2_pack_motion(uint8_t rep[63], unsigned usb) {
     s2_state_t *s = S2_STATE;
     int16_t u_ax, u_ay, u_az, u_gx, u_gy, u_gz;
     CALL_GET_IMU(&u_ax, &u_ay, &u_az, &u_gx, &u_gy, &u_gz);
@@ -1399,13 +1399,26 @@ static void s2_pack_motion(uint8_t rep[63]) {
     /* Selector 0 omits q3 (w), 1 omits q0 (x), 2 omits q1 (y), 3 omits q2 (z). */
     unsigned sel = (omit + 1u) & 3u;
 
-    rep[0x0e] = 0x28u;
-    /* Byte-aligned motion header, followed by the quaternion at bit 157. */
+    /* BLE: 40-byte form, Q20 ratios in 21-bit fields from bit 157.
+     * USB: 30-byte compact form (linux-switch2 PROTOCOL.md 26-28): u12 time + u4 delta,
+     * constant 0x0c00, selector, then 25-bit ratios at bits 161/192/223 (31-bit stride),
+     * accel s16 at rep[0x21]/[0x25]/[0x29]. The remaining fields (mid16, U0, U1,
+     * slow_u10) carry no gyro rate and stay zero; the console integrates the quaternion. */
+    unsigned qbits = 21u, qstart = 157u, qstride = 21u;
     rep[0x0f] = (uint8_t)t12;
-    rep[0x10] = (uint8_t)((t12 >> 8) | (dt8 << 4));
-    rep[0x11] = (uint8_t)(dt8 >> 4);
-    rep[0x12] = 0x0fu;
-    rep[0x13] = (uint8_t)(0x03u | (sel << 2));
+    if (usb) {
+        qbits = 25u; qstart = 161u; qstride = 31u;
+        rep[0x0e] = 0x1eu;
+        rep[0x10] = (uint8_t)((t12 >> 8) | ((dt8 > 15u ? 15u : dt8) << 4));
+        rep[0x12] = 0x0cu;
+        rep[0x13] = (uint8_t)sel;
+    } else {
+        rep[0x0e] = 0x28u;
+        rep[0x10] = (uint8_t)((t12 >> 8) | (dt8 << 4));
+        rep[0x11] = (uint8_t)(dt8 >> 4);
+        rep[0x12] = 0x0fu;
+        rep[0x13] = (uint8_t)(0x03u | (sel << 2));
+    }
 
     /* Smallest-three, scaled to the largest component (as in SDL's Switch 2
      * decoder): send the other three as Q20 ratios to the omitted largest one,
@@ -1415,7 +1428,7 @@ static void s2_pack_motion(uint8_t rep[63]) {
         int32_t c = qc[(sel + k) & 3u];
         uint32_t num = (uint32_t)(c < 0 ? -c : c);
         uint32_t ratio = 0u;
-        for (unsigned b = 0; b < 21u; b++) {
+        for (unsigned b = 0; b < qbits; b++) {
             ratio <<= 1;
             if (num >= (uint32_t)best) {
                 num -= (uint32_t)best;
@@ -1424,8 +1437,15 @@ static void s2_pack_motion(uint8_t rep[63]) {
             num <<= 1;
         }
         int32_t r = c < 0 ? -(int32_t)ratio : (int32_t)ratio;
-        int32_t raw = s2_clamp_i32(r + (1 << 20), 0, (1 << 21) - 1);
-        s2_put_bits(rep, 157u + k * 21u, 21u, (uint32_t)raw);
+        int32_t raw = s2_clamp_i32(r + (1 << (qbits - 1u)), 0, (1 << qbits) - 1);
+        s2_put_bits(rep, qstart + k * qstride, qbits, (uint32_t)raw);
+    }
+    if (usb) {
+        for (unsigned k = 0; k < 3u; k++) {
+            rep[0x21u + 4u * k] = (uint8_t)accel[k];
+            rep[0x22u + 4u * k] = (uint8_t)(accel[k] >> 8);
+        }
+        return;
     }
 
     /* A0 (s14), G2 (s15), A1 (s13 x 2), G3 (s15), A2 (s14) */
@@ -1542,9 +1562,8 @@ int s2_send_input_report(void) {
     /* Feature status byte at 0x0b: 0x30 (or 0x38 if rumble bit 0x20 enabled) */
     rep[0x0b] = (s->enabled_features & S2_FEATURE_RUMBLE) ? 0x38u : 0x30u;
 
-    /* Wired (first milestone): no motion; the console takes motion length 0 (Report 0x09 byte 0x0e). */
-    if (!usb && (s->enabled_features & S2_FEATURE_MOTION) && s->pairing_stage == 0u) {
-        s2_pack_motion(rep);
+    if ((s->enabled_features & S2_FEATURE_MOTION) && s->pairing_stage == 0u) {
+        s2_pack_motion(rep, usb);
     }
 
     if (usb) {
@@ -1557,7 +1576,7 @@ int s2_send_input_report(void) {
 /* =========================================================================
  * Wired Pro Controller 2 (057e:2069), Hold Y + USB in switch2 builds.
  * First milestone: enumeration, EP0 vendor requests, bulk command channel
- * (same dispatcher as BLE, USB framing), Report 0x09 without motion, rumble.
+ * (same dispatcher as BLE, USB framing), Report 0x09 with 30-byte motion, rumble.
  * Layout follows the console USB capture of a real Pro Controller 2 (FW 1.1.5).
  * ========================================================================= */
 

@@ -851,20 +851,37 @@ int main(void) {
         assert(bulk_calls == before + 1 && memcmp(last_bulk, r0701, 9) == 0 &&
                g_s2_test_state.pending_rsp_valid == 0u);
 
-        /* Report 0x09 on EP4, 63 B, paced to 4 ms, no motion even with the motion feature on */
+        /* Report 0x09 on EP4, 63 B, paced to 4 ms, with the 30-byte compact motion block */
         g_s2_usb_test_state.stream = 1u;
         g_s2_test_state.enabled_features = 0xffu;
+        g_s2_test_state.scratch.imu.valid = 0u;
+        mock_imu[0] = -526; mock_imu[1] = -100; mock_imu[2] = 4120;
+        mock_imu[3] = 0; mock_imu[4] = 0; mock_imu[5] = 1638; /* ~100 deg/s yaw */
         mock_sys_tick = 1000u << 10;
         g_s2_usb_test_state.last_tick = 0u;
         usb_calls = 0;
         s2_usb_poll();
-        assert(usb_calls == 1 && last_usb_id == 0x09 && last_usb_len == 63 && last_usb[0x0e] == 0u);
+        assert(usb_calls == 1 && last_usb_id == 0x09 && last_usb_len == 63 && last_usb[0x0e] == 0x1eu);
+        assert(last_usb[0x11] == 0x00u && last_usb[0x12] == 0x0cu && last_usb[0x13] == 0x00u);
+        for (unsigned k = 0; k < 3u; k++) /* identity: all three ratios are 0 -> raw 2^24 */
+            assert(test_get_bits(last_usb, 161u + 31u * k, 25u) == (1u << 24));
+        assert((int16_t)(last_usb[0x21] | last_usb[0x22] << 8) == 100);   /* +X = -u_ay */
+        assert((int16_t)(last_usb[0x25] | last_usb[0x26] << 8) == -526);  /* +Y = +u_ax */
+        assert((int16_t)(last_usb[0x29] | last_usb[0x2a] << 8) == 4120);  /* +Z = +u_az */
+        assert(last_usb[0x2b] == 0u && last_usb[0x2c] == 0u && last_usb[0x2d] == 0u);
         mock_sys_tick += (S2_USB_REPORT_TICKS - 1u) << 10;
         s2_usb_poll();
         assert(usb_calls == 1);
         mock_sys_tick += 1u << 10;
         s2_usb_poll();
-        assert(usb_calls == 2 && last_usb[0] == (uint8_t)(last_usb[0]));
+        assert(usb_calls == 2 && last_usb[0x0e] == 0x1eu);
+        {   /* 4 ms of +Z yaw: z/w ratio grows, x/y stay 0; u4 delta ~ 3..4 (960 Hz clock) */
+            uint32_t dt4 = last_usb[0x10] >> 4;
+            int32_t rz = (int32_t)test_get_bits(last_usb, 161u + 62u, 25u) - (1 << 24);
+            assert(dt4 >= 3u && dt4 <= 4u);
+            assert(test_get_bits(last_usb, 161u, 25u) == (1u << 24));
+            assert(rz > 52000 && rz < 64000); /* tan(0.5 * 100 deg/s * 3.97 ms) * 2^24 ~ 58.1k */
+        }
 
         /* Wired 15/01 pairing is answered even with an existing bond and no Pair window */
         g_s2_test_state.have_ltk = S2_BOND_VALID;
@@ -898,7 +915,7 @@ int main(void) {
         assert(bulk_calls == before && last_noti_buf[2] == 0x01u && last_noti_buf[4] == 0x10u &&
                last_noti_buf[5] == 0x78u);
         printf("PASS: Wired Pro Controller 2 descriptors, USB framing, 03/0D init, split flash reply, "
-               "retry & paced Report 0x09 verified!\n");
+               "retry & paced Report 0x09 + 30-byte motion verified!\n");
     }
 #endif
 
