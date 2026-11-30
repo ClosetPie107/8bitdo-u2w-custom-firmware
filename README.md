@@ -45,6 +45,16 @@ Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimat
 - **Xbox BLE mode (`8BitDo Ultimate 2 Xbox`), chosen when flashing with `--xbox`:**
   - **`--xbox windows` (default): Xbox Series X|S (`045e:0b13`).** Native **XInput on Windows** over Bluetooth (Xbox app / Game Pass and other XInput-only games, no dongle needed), with rumble and battery level. Also recognized as an Xbox controller by macOS/iOS, Linux and Steam. Its report has no paddle or motion fields, so assign the rear paddles to other buttons with the controller's **Map** button. Descriptor based on [Mystfit/ESP32-BLE-CompositeHID](https://github.com/Mystfit/ESP32-BLE-CompositeHID).
   - **`--xbox apple`: Xbox Elite Series 2 (`045e:0b05`)** with the [8bitdo-ultimate-toolkit](https://github.com/craigmdennis/8bitdo-ultimate-toolkit/blob/u2w-xbox-rumble/u2w_xbox/README.md) report format. Exposes **rumble** (Apple Core Haptics quadratic and SDL linear scaling), **battery level** and **all 4 independent paddles (`P1`–`P4`)** to apps using Apple's GameController framework (verified on recent macOS/tvOS; iPadOS 15 recognizes it as an Xbox controller but shows no paddles), and keeps live 6-axis IMU bytes in the 39-byte raw HID report tail (`bytes 23–34`) for raw-HID-aware apps. On Windows this identity is a generic HID gamepad (no XInput).
+- **Which Bluetooth mode to use:**
+
+  | Host | Recommended | Notes |
+  | --- | --- | --- |
+  | Windows | Xbox mode, default `--xbox windows` | Native XInput (Xbox app / Game Pass games), rumble. For Steam games the Stock 8BitDo mode also works. |
+  | Linux / Steam Deck | Stock 8BitDo mode | Steam Input gets gyro and all 4 extra buttons (see the PnP ID fix above). The Xbox mode also works (`--xbox windows` verified with `hid-microsoft`, rumble and Steam), without gyro. |
+  | macOS / tvOS | Xbox mode, `--xbox apple` | Separate paddles P1–P4 and rumble via GameController. With the default identity it is a standard Xbox controller (no paddles). |
+  | iPadOS 15 | Either Xbox identity | Recognized as an Xbox controller; no separate paddles with either identity. |
+  | Switch 2 | Switch 2 mode | |
+
 - **4 Universal Bluetooth device slots (saved in flash across power cycles):**
   - Each D-pad direction (**Up**, **Down**, **Left**, **Right**) is an independent device slot with its own **BLE mode**, **MAC address**, and **pairing bond** (including isolated Switch 2 bonds so you can even pair multiple Switch 2 consoles).
   - **Factory defaults:** `Up` = Stock 8BitDo, `Down` = Stock 8BitDo, `Left` = Xbox, `Right` = Switch 2.
