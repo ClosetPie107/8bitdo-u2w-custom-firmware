@@ -7,7 +7,9 @@ SECTIONS
     elite_map_ram = 0x00847f60;
     elite_pnp_ram = elite_map_ram + 116;
     elite_name_ram = elite_map_ram + 124;
-    .elite_stack_top 0x000000d4 : { LONG(elite_map_ram) }
+    /* switch2 builds (--defsym wired_usb_ram_reserve=32) also keep 32 B below that for the
+     * wired Pro Controller 2 state (S2_USB @ 0x847f40). */
+    .elite_stack_top 0x000000d4 : { LONG(elite_map_ram - wired_usb_ram_reserve) }
 
     .cave_elite 0x0001c75c : {
         *elite.o(.text .text.*)
@@ -97,6 +99,10 @@ SECTIONS
     .hook_usb_str_product 0x00013738 : { *(.hook_usb_str_product) }
     .hook_usb_hid_desc 0x00013786 : { *(.hook_usb_hid_desc) }
     .hook_usb_report_desc 0x00013796 : { *(.hook_usb_report_desc) }
+    .hook_usb_setup 0x000139f8 : { *(.hook_usb_setup) }
+    .hook_usb_setup_data 0x00013a32 : { *(.hook_usb_setup_data) }
+    .hook_usb_ep6_rx 0x00013b52 : { *(.hook_usb_ep6_rx) }
+    .hook_usb_ep6_vendor 0x00013b58 : { *(.hook_usb_ep6_vendor) }
 
     /* CONNECT_IND interval guard (replaces two instructions at 0x15b5c). */
     . = 0x00015b5c;

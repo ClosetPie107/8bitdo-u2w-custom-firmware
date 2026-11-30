@@ -795,7 +795,7 @@ static const struct {
  * r2 = index and branch here; r0 = uint16_t *len_out, r1 = interface (report only).
  * Placed in .cave.usbdesc right before the stubs so their 11-bit `tj` reaches it. */
 __attribute__((section(".cave.usbdesc"), noinline, used))
-const uint8_t *sw1_usb_desc_hook(uint16_t *len, uint32_t iface, uint32_t idx) {
+const uint8_t *wired_usb_desc_hook(uint16_t *len, uint32_t iface, uint32_t idx) {
     if (!SW1_USB_LATCHED()) {
         if (idx == SW1_DESC_CFG)     return stock_usb_cfg_desc(len);
         if (idx == SW1_DESC_DEV)     return stock_usb_dev_desc(len);

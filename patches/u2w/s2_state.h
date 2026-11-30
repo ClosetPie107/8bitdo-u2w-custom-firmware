@@ -142,6 +142,34 @@ extern uint8_t g_sw1_test_usb;
 #define SW1_USB_ACTIVE()    (*(volatile uint8_t *)0x0084651bu == USB_MODE_SWITCH && \
                              *(volatile uint8_t *)0x00846524u != 0u)
 #endif
+/* Wired Pro Controller 2 (057e:2069, switch2 builds, Hold Y) transport state. It lives in
+ * 32 B reserved below the Elite GAP/HID RAM (stack top lowered by 32 in switch2 links). */
+typedef struct {
+    uint8_t  stream;     /* 1 after command 03/0D: send Report 0x09 on EP4 every 4 ms */
+    uint8_t  rem_len;    /* bulk IN remainder bytes (0x80 = zero-length packet pending) */
+    uint16_t last_tick;  /* (REG_SYSTEM_TICK >> 10) of the last input report */
+    uint8_t  rem[16];    /* bulk IN remainder (80 B flash-read reply = 64 + 16), or c0 02 data */
+} s2_usb_state_t;
+#ifdef HOST_TEST
+extern s2_usb_state_t g_s2_usb_test_state;
+#define S2_USB (&g_s2_usb_test_state)
+#else
+#define S2_USB ((s2_usb_state_t *)0x00847f40u)
+#endif
+#define S2_USB_REPORT_TICKS 62u  /* 4 ms in (tick >> 10) units at 16 MHz */
+#define S2_USB_DESC_CFG_LEN 80u
+#define S2_USB_DESC_REPORT_LEN 97u
+extern const uint8_t s2_usb_dev_desc[18];
+extern const uint8_t s2_usb_cfg_desc[S2_USB_DESC_CFG_LEN];
+extern const uint8_t s2_usb_report_desc[S2_USB_DESC_REPORT_LEN];
+extern const uint8_t s2_usb_info_013000[64];
+void s2_usb_begin(void);
+void s2_usb_poll(void);
+void s2_usb_rumble(const uint8_t *buf, uint16_t len);
+void s2_usb_info_c002(uint8_t out[16]);
+int  s2_usb_bulk_send(const uint8_t *p, uint8_t len);
+void s2_usb_bulk_pump(void);
+void s2_handle_command_bytes(uint8_t via_vib_cmd, const uint8_t *data, uint16_t len);
 #define SW1_FLAG_RUMBLE_ACTIVE 0x01u
 #define PROP_INDICATE       0x20u
 #define S2_SLOT_MODE_SW1    S2_SLOT_MODE_S2

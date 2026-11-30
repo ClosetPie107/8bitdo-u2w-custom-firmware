@@ -449,6 +449,9 @@ int s2_input_report_hook(void) {
 #ifdef SW1_MODE
     return S2_STOCK_BT ? stock_input_report() : sw1_send_input_report();
 #else
+#ifndef S2_BOND_DIAGNOSTICS
+    if (SW1_USB_ACTIVE()) return 0; /* wired Pro 2: Report 0x09 is paced by s2_usb_poll */
+#endif
     return S2_STOCK_BT ? stock_input_report() : s2_send_input_report();
 #endif
 }
@@ -528,7 +531,11 @@ static void s2_usb_check_vbus(void) {
         if (mode == USB_MODE_SWITCH) sw1_usb_begin();
         USB_REGS[3] = mode;
 #else
-        USB_REGS[3] = s2_sample_matrix(4u, 0x02u);
+        /* Hold B = wired D-Input (1), Hold Y = wired Pro Controller 2 (2). */
+        uint8_t mode = s2_sample_matrix(4u, 0x02u) ? USB_MODE_DINPUT
+                     : (s2_sample_matrix(2u, 0x02u) ? USB_MODE_SWITCH : 0u);
+        if (mode == USB_MODE_SWITCH) s2_usb_begin();
+        USB_REGS[3] = mode;
 #endif
     }
 }
@@ -575,6 +582,16 @@ void s2_usb_poll_hook(void) {
         REG8(0x0080012cu) = 0x00u;
         REG8(0x0080012du) = 0x40u;
         sw1_usb_poll();
+#else
+    } else if (USB_REGS[3] == USB_MODE_SWITCH) {
+        /* Pro 2 uses four 64 B endpoints = all 256 B of USB RAM (stock packs them 32 B apart):
+         * EP4 IN (HID) 0x00, EP5 OUT (rumble) 0x40, EP6 OUT (bulk cmd) 0x80, EP3 IN (bulk rsp) 0xc0. */
+        REG8(0x0080012bu) = 0xc0u;
+        REG8(0x0080012cu) = 0x00u;
+        REG8(0x0080012du) = 0x40u;
+        REG8(0x0080012eu) = 0x80u;
+        s2_usb_bulk_pump();
+        s2_usb_poll();
 #endif
     } else if (USB_REGS[1] == 2u) {
         stock_input_report();
@@ -583,12 +600,8 @@ void s2_usb_poll_hook(void) {
 
 /* Hooked at 0xe460 (replaces `tjl 0x188d0` at end of stock_input_report). */
 int s2_dinput_notify_hook(uint32_t conn, uint32_t handle, const uint8_t *value, int len) {
-#ifdef SW1_MODE
     /* Only the D-Input latch sends stock 34-byte reports; Switch mode (2) has its own path. */
     if (USB_REGS[3] == USB_MODE_DINPUT && USB_REGS[12]) {
-#else
-    if (USB_REGS[3] && USB_REGS[12]) {
-#endif
         return stock_usb_ep4_send(value, 33u, 1u);
     }
     return elite_notify_hook(conn, handle, value, len);
@@ -596,17 +609,136 @@ int s2_dinput_notify_hook(uint32_t conn, uint32_t handle, const uint8_t *value, 
 
 /* Hooked at 0x13b0e (replaces `tjl 0x10ea0`). */
 void s2_usb_out_hook(const uint8_t *buf, uint32_t len) {
-    stock_usb_out(buf, len);
 #ifdef SW1_MODE
+    stock_usb_out(buf, len);
     if (USB_REGS[3] == USB_MODE_SWITCH) {
         sw1_usb_out(buf, len);
         return;
     }
+#else
+    /* Pro 2: keep the console's rumble reports away from stock_usb_out, which also feeds
+     * every EP5 packet to the 8BitDo vendor-command parser (0x11fd8). */
+    if (USB_REGS[3] == USB_MODE_SWITCH) {
+#ifndef S2_USB_TRACE
+        if (len >= 2u && buf[0] == 0x02u) s2_usb_rumble(buf, (uint16_t)len);
+#endif
+        return;
+    }
+    stock_usb_out(buf, len);
 #endif
     if (USB_REGS[3] && len >= 3u && buf[0] == 5u) {
         stock_set_rumble(buf[1], buf[2], 0u);
     }
 }
+
+#ifndef SW1_MODE
+/* ---- Wired Pro Controller 2: bulk IN (EP3), EP0 vendor requests, bulk OUT (EP6) ---- */
+#define USB_EP_PTR(ep)  REG8(0x00800110u + (ep))
+#define USB_EP_DAT(ep)  REG8(0x00800118u + (ep))
+#define USB_EP_CTRL(ep) REG8(0x00800120u + (ep))   /* bit0: busy (write 1 = data ready / ACK) */
+#define USB_BULK_IN_EP  3u
+
+static void s2_usb_ep3_write(const uint8_t *p, uint32_t n) {
+    USB_EP_PTR(USB_BULK_IN_EP) = 0u;
+    for (uint32_t i = 0; i < n; i++) USB_EP_DAT(USB_BULK_IN_EP) = p[i];
+    USB_EP_CTRL(USB_BULK_IN_EP) = 1u;
+}
+
+/* One command response per bulk transfer: <=64 B now; a reply of >=64 B leaves 0x80|(len-64)
+ * (<=16 B, 0 = the zero-length packet ending an exact 64 B transfer) for s2_usb_bulk_pump.
+ * Busy -> -1 so s2_proto keeps the reply pending and retries it. */
+int s2_usb_bulk_send(const uint8_t *p, uint8_t len) {
+    s2_usb_state_t *u = S2_USB;
+    if (u->rem_len || (USB_EP_CTRL(USB_BULK_IN_EP) & 1u)) return -1;
+    if (len >= 64u) {
+        uint8_t r = (uint8_t)(len - 64u);
+        for (uint8_t i = 0; i < r; i++) u->rem[i] = p[64u + i];
+        u->rem_len = (uint8_t)(0x80u | r);
+        len = 64u;
+    }
+    s2_usb_ep3_write(p, len);
+    return 0;
+}
+
+void s2_usb_bulk_pump(void) {
+    s2_usb_state_t *u = S2_USB;
+    if (u->rem_len && !(USB_EP_CTRL(USB_BULK_IN_EP) & 1u)) {
+        s2_usb_ep3_write(u->rem, u->rem_len & 0x7fu);
+        u->rem_len = 0u;
+    }
+}
+
+/* Stock control dispatcher 0x1386c(data_stage): setup packet @0x84654c, reply pointer
+ * @0x846548 / remaining length @0x846542, streamed 8 B per IN stage by 0x13640.
+ * Stock STALLs vendor requests while latched; the Pro 2 console needs three of them. */
+extern void stock_usb_setup(uint32_t data_stage);
+extern void stock_usb_ctrl_send(void);
+#define USB_SETUP ((const volatile uint8_t *)0x0084654cu)
+
+#ifdef S2_USB_TRACE
+/* Diagnostic trace in RAM right below S2_USB (survives unplug on battery): magic, bulk command
+ * count, then up to 63 (cmd, sub) pairs in arrival order. c0 7f reads it plus S2_USB (148 B)
+ * and clears it. */
+#define S2_TRACE ((uint8_t *)0x00847ec0u)
+#endif
+
+void s2_usb_setup_hook(uint32_t data_stage) {
+    if (USB_REGS[3] != USB_MODE_SWITCH || (USB_SETUP[0] & 0x60u) != 0x40u) {
+        stock_usb_setup(data_stage);
+        return;
+    }
+    if (USB_SETUP[0] != 0xc0u) return; /* vendor OUT (40 04 0276): ACK the status stage */
+    if (!data_stage) {
+        const uint8_t *d = s2_usb_info_013000;   /* c0 03: 64 B device info */
+        uint16_t n = 64u;
+#ifdef S2_USB_TRACE
+        if (USB_SETUP[1] == 0x7fu) { d = S2_TRACE; n = 148u; } else
+#endif
+        if (USB_SETUP[1] == 0x02u) {             /* c0 02: 16 B type info + BD_ADDR */
+            s2_usb_info_c002(S2_USB->rem);
+            d = S2_USB->rem;
+            n = 16u;
+        }
+        uint16_t want = (uint16_t)(USB_SETUP[6] | (USB_SETUP[7] << 8));
+        *(volatile uint32_t *)0x00846548u = (uint32_t)d;
+        *(volatile uint16_t *)0x00846542u = want < n ? want : n;
+    }
+    stock_usb_ctrl_send(); /* resets the EP0 FIFO pointer and queues the next <=8 B */
+#ifdef S2_USB_TRACE
+    if (USB_SETUP[1] == 0x7fu) S2_TRACE[0] = 0u; /* the first 8 B are queued: clear for next run */
+#endif
+}
+
+/* EP6 OUT data (0x13b52 / 0x13b58): the bulk command channel while latched, else stock. */
+extern void stock_usb_ep6_rx(uint8_t *buf);
+extern void stock_usb_ep6_vendor(uint8_t *buf);
+
+void s2_usb_ep6_hook(uint8_t *buf) {
+    if (USB_REGS[3] != USB_MODE_SWITCH) {
+        stock_usb_ep6_rx(buf);
+        return;
+    }
+    uint16_t len = (uint16_t)(8u + buf[5]);
+#ifdef S2_USB_TRACE
+    uint8_t *t = S2_TRACE;
+    if (t[0] != 0xa5u) {
+        t[0] = 0xa5u;
+        t[1] = 0u;
+    }
+    uint8_t n = t[1];
+    if (n < 63u) {
+        t[2u + 2u * n] = buf[0];
+        t[3u + 2u * n] = buf[3];
+        t[1] = (uint8_t)(n + 1u);
+    }
+#endif
+    s2_handle_command_bytes(0u, buf, len > 64u ? 64u : len);
+}
+
+void s2_usb_ep6_vendor_hook(uint8_t *buf) {
+    if (USB_REGS[3] != USB_MODE_SWITCH) stock_usb_ep6_vendor(buf);
+}
+#endif /* !SW1_MODE */
 
 /* 145-byte wired D-Input HID report descriptor placed in-place at 0x1bc8c (0 bytes of .cave):
  * matches stock BLE 2dc8:6012 Report ID 0x01 (33B + ID = 34B with gyro & paddles) and

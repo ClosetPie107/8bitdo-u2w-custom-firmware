@@ -88,53 +88,75 @@ _hook_input_report:
     .section .hook_usb_out, "ax"
     tjl     s2_usb_out_hook
 
-#ifdef SW1_MODE
-    /* Wired Switch 1 Pro Controller (057e:2009) GET_DESCRIPTOR getter call sites:
-     * each stub passes its index in r2 to the shared sw1_usb_desc_hook (sw1_proto.c). */
+    /* Wired Switch persona GET_DESCRIPTOR getter call sites (switch1: Switch 1 Pro 057e:2009,
+     * switch2: Pro Controller 2 057e:2069): each stub passes its index in r2 to the shared
+     * wired_usb_desc_hook (sw1_proto.c / s2_proto.c). */
     .section .hook_usb_cfg_desc, "ax"
-    tjl     sw1_usb_cfg_stub
+    tjl     wired_usb_cfg_stub
 
     .section .hook_usb_dev_desc, "ax"
-    tjl     sw1_usb_dev_stub
+    tjl     wired_usb_dev_stub
 
+#ifdef SW1_MODE
     .section .hook_usb_str_mfr, "ax"
-    tjl     sw1_usb_mfr_stub
+    tjl     wired_usb_mfr_stub
+#endif
 
+#ifdef SW1_MODE
     .section .hook_usb_str_product, "ax"
-    tjl     sw1_usb_product_stub
+    tjl     wired_usb_product_stub
+#endif
 
     .section .hook_usb_hid_desc, "ax"
-    tjl     sw1_usb_hid_stub
+    tjl     wired_usb_hid_stub
 
     .section .hook_usb_report_desc, "ax"
-    tjl     sw1_usb_report_stub
+    tjl     wired_usb_report_stub
 
     .section .cave.usbdesc, "ax"
     /* Global labels: TC32 ld mis-encodes `tjl` to section+addend relocations. */
-    .global sw1_usb_cfg_stub
-sw1_usb_cfg_stub:
+    .global wired_usb_cfg_stub
+wired_usb_cfg_stub:
     tmovs   r2, #0
-    tj      sw1_usb_desc_hook
-    .global sw1_usb_dev_stub
-sw1_usb_dev_stub:
+    tj      wired_usb_desc_hook
+    .global wired_usb_dev_stub
+wired_usb_dev_stub:
     tmovs   r2, #1
-    tj      sw1_usb_desc_hook
-    .global sw1_usb_mfr_stub
-sw1_usb_mfr_stub:
+    tj      wired_usb_desc_hook
+#ifdef SW1_MODE
+    .global wired_usb_mfr_stub
+wired_usb_mfr_stub:
     tmovs   r2, #2
-    tj      sw1_usb_desc_hook
-    .global sw1_usb_product_stub
-sw1_usb_product_stub:
+    tj      wired_usb_desc_hook
+#endif
+#ifdef SW1_MODE
+    .global wired_usb_product_stub
+wired_usb_product_stub:
     tmovs   r2, #3
-    tj      sw1_usb_desc_hook
-    .global sw1_usb_hid_stub
-sw1_usb_hid_stub:
+    tj      wired_usb_desc_hook
+#endif
+    .global wired_usb_hid_stub
+wired_usb_hid_stub:
     tmovs   r2, #4
-    tj      sw1_usb_desc_hook
-    .global sw1_usb_report_stub
-sw1_usb_report_stub:
+    tj      wired_usb_desc_hook
+    .global wired_usb_report_stub
+wired_usb_report_stub:
     tmovs   r2, #5
-    tj      sw1_usb_desc_hook
+    tj      wired_usb_desc_hook
+
+#ifndef SW1_MODE
+    /* Wired Pro Controller 2: EP0 setup dispatcher (setup + data stage) and EP6 OUT data. */
+    .section .hook_usb_setup, "ax"
+    tjl     s2_usb_setup_hook
+
+    .section .hook_usb_setup_data, "ax"
+    tjl     s2_usb_setup_hook
+
+    .section .hook_usb_ep6_rx, "ax"
+    tjl     s2_usb_ep6_hook
+
+    .section .hook_usb_ep6_vendor, "ax"
+    tjl     s2_usb_ep6_vendor_hook
 #endif
 #endif
 

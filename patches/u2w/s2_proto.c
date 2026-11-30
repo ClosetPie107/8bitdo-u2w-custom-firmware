@@ -36,6 +36,10 @@ extern void     host_set_rumble(uint8_t left, uint8_t right, uint8_t duration);
 #define CALL_GET_BAT_PCT()            host_get_battery_pct()
 #define CALL_GET_IMU(ax,ay,az,gx,gy,gz) host_get_imu((ax),(ay),(az),(gx),(gy),(gz))
 #define CALL_GET_TICK()               host_get_system_tick()
+extern int host_usb_send(const uint8_t *p, uint32_t len, uint8_t report_id);
+extern int host_usb_bulk_send(const uint8_t *p, uint8_t len);
+#define CALL_USB_SEND(p, l, id)       host_usb_send((p), (l), (id))
+#define CALL_USB_BULK_SEND(p, l)      host_usb_bulk_send((p), (l))
 #else
 extern int  stock_gatt_notify(uint16_t conn_h, uint16_t att_h, const uint8_t *p, int len);
 extern int  stock_ll_ltk_reply(uint16_t conn_h, const uint8_t *ltk);
@@ -57,6 +61,17 @@ extern void stock_set_rumble(uint8_t left, uint8_t right, uint8_t duration);
 #define CALL_GET_BAT_PCT()            stock_get_battery_pct()
 #define CALL_GET_IMU(ax,ay,az,gx,gy,gz) stock_get_imu((ax),(ay),(az),(gx),(gy),(gz))
 #define CALL_GET_TICK()               (*(const volatile uint32_t *)0x00800740u)
+extern int  stock_usb_ep4_send(const uint8_t *buf, uint32_t len, uint8_t report_id);
+extern int  s2_usb_bulk_send(const uint8_t *p, uint8_t len);
+#define CALL_USB_SEND(p, l, id)       stock_usb_ep4_send((p), (l), (id))
+#define CALL_USB_BULK_SEND(p, l)      s2_usb_bulk_send((p), (l))
+#endif
+
+/* Wired Pro Controller 2 (latch 2 in switch2 builds); never in the bond-diagnostics build. */
+#ifdef S2_BOND_DIAGNOSTICS
+#define S2_USB_ON() 0
+#else
+#define S2_USB_ON() SW1_USB_ACTIVE()
 #endif
 
 /* =========================================================================
@@ -155,10 +170,12 @@ extern void stock_aes_ll_encrypt(const uint8_t *key, const uint8_t *in, uint8_t 
  * novakpetya/linux-switch2), with zeroed gyro bias for the U2W IMU.
  * ========================================================================= */
 
-static const uint8_t kFlash_013000[37] = {
+/* 0x013000..0x01303f; also the USB vendor request c0 03 reply (device info). */
+const uint8_t s2_usb_info_013000[64] = {
     0x01, 0x00, 0x48, 0x45, 0x4a, 0x37, 0x31, 0x30, 0x30, 0x31, 0x31, 0x32, 0x31, 0x32, 0x34, 0x37,
     0x00, 0x00, 0x7e, 0x05, 0x69, 0x20, 0x01, 0x06, 0x01, 0x23, 0x23, 0x23, 0xa0, 0xa0, 0xa0, 0xe6,
-    0xe6, 0xe6, 0x32, 0x32, 0x32,
+    0xe6, 0xe6, 0x32, 0x32, 0x32, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
 };
 /* Bytes 4..15 are 3 LE float32 gyro zero-bias values; zero them for U2W IMU. */
 static const uint8_t kFlash_013040[4] = { 0x3b, 0xe0, 0xd3, 0x41 };
@@ -177,7 +194,7 @@ static const uint8_t kFlash_013100_tail[12] = {
 };
 
 static uint8_t sim_flash_byte(uint32_t a) {
-    if (a >= 0x013000u && a < 0x013025u) return kFlash_013000[a - 0x013000u];
+    if (a >= 0x013000u && a < 0x013040u) return s2_usb_info_013000[a - 0x013000u];
     if (a >= 0x013040u && a < 0x013050u) return a < 0x013044u ? kFlash_013040[a - 0x013040u] : 0u;
     if (a >= 0x013080u && a < 0x0130b1u) return kFlash_013080[a - 0x013080u];
     if (a >= 0x0130c0u && a < 0x0130f1u) {
@@ -274,8 +291,9 @@ static int s2_emit_response(
     out[pos++] = 0x01u; /* DIR_DEVICE_TO_HOST */
     out[pos++] = transport;
     out[pos++] = sub;
-    out[pos++] = 0x10u; /* RSP_BYTE4_BT */
-    out[pos++] = 0x78u; /* RSP_BYTE5_BT */
+    uint8_t usb = (uint8_t)(S2_USB_ON() && !via_vib_cmd);
+    out[pos++] = usb ? 0x00u : 0x10u; /* RSP_BYTE4: USB 0x00 / BT 0x10 */
+    out[pos++] = usb ? 0xf8u : 0x78u; /* RSP_BYTE5: USB 0xf8 / BT 0x78 */
     out[pos++] = 0x00u;
     out[pos++] = 0x00u;
     if (kind == S2_RSP_FLASH) {
@@ -305,7 +323,7 @@ static int s2_emit_response(
     }
 
     uint16_t handle = via_vib_cmd ? S2_H_CMD_RESP2 : S2_H_CMD_RESP1;
-    int rc = CALL_GATT_NOTIFY(BLS_CONN_HANDLE, handle, out, (int)pos);
+    int rc = usb ? CALL_USB_BULK_SEND(out, pos) : CALL_GATT_NOTIFY(BLS_CONN_HANDLE, handle, out, (int)pos);
     if (rc == 0 && cmd == 0x15u && sub == 0x03u && (S2_STATE->have_ltk & S2_BOND_DIRTY)) {
         S2_STATE->have_ltk |= S2_BOND_READY;
     }
@@ -411,8 +429,10 @@ static void s2_handle_pairing(
     uint16_t len
 ) {
     s2_state_t *s = S2_STATE;
-    /* Replacing an existing console bond requires an active Pair-button window. */
-    if ((s->have_ltk & S2_BOND_VALID) && (s->flags & S2_FLAG_PAIRING_OPEN) == 0u) {
+    /* Replacing an existing console bond over BLE requires an active Pair-button window.
+     * Wired (USB transport) pairing is always accepted, like a real Pro Controller 2. */
+    if ((s->have_ltk & S2_BOND_VALID) && (s->flags & S2_FLAG_PAIRING_OPEN) == 0u &&
+        !(transport == 0u && S2_USB_ON())) {
         s->pairing_stage = 0u;
         return;
     }
@@ -453,6 +473,12 @@ static void s2_handle_pairing(
         }
         s2_send_reply(S2_RSP_INLINE, via_vib_cmd, 0x15u, transport, 0x04u, reply, 17u);
     } else if (sub == 0x02u) { /* CONFIRM_LTK */
+        /* A console that already holds an LTK for this controller skips 0x04 over USB and
+         * confirms its stored key: answer with ours (a mismatch makes it re-key via 0x04). */
+        if (s->pairing_stage == 1u && transport == 0u && (s->have_ltk & S2_BOND_VALID)) {
+            for (int i = 0; i < 16; i++) s->scratch.pair.pending_ltk[i] = s->ltk[i];
+            s->pairing_stage = 2u;
+        }
         if (s->pairing_stage < 2u || len < 17u) {
             s->pairing_stage = 0u;
             return;
@@ -642,6 +668,13 @@ void s2_handle_command_bytes(uint8_t via_vib_cmd, const uint8_t *data, uint16_t 
         id = S2_CONST_Z4;
     } else if (cmd == 0x10u) { /* FIRMWARE_INFO (FW 2.1.4 | Pro2 0x02 | BT 12.0.0 | DSP 2.3.0) */
         id = S2_CONST_FW_INFO;
+    } else if (cmd == 0x03u && sub == 0x0du) { /* USB init: reply 01 00 00 00, start Report 0x09 */
+        id = S2_CONST_11_01;
+        S2_USB->stream = 1u;
+#ifndef HOST_TEST
+        *(volatile uint8_t *)0x00846519u = 2u; /* stock "link ready" gates stock_usb_ep4_send */
+        *(volatile uint8_t *)0x0084651au = 2u;
+#endif
     } else if (cmd == 0x01u && sub == 0x0cu) { /* NFC init probe */
         id = S2_CONST_NFC;
     } else if (cmd == 0x0au) {
@@ -1433,16 +1466,19 @@ int s2_send_input_report(void) {
     if (s->pending_rsp_valid != 0u) {
         s2_flush_pending_response();
     }
-    if ((s->cccd_pro2[0] & 0x01u) == 0u) {
+    uint8_t usb = (uint8_t)S2_USB_ON();
+    if (!usb && (s->cccd_pro2[0] & 0x01u) == 0u) {
         return 0;
     }
 #ifndef HOST_TEST
+    if (!usb) {
     /* Pace input reports to 1 fresh report per BLE connection event with zero
      * stale TX FIFO queuing, and keep stock's report timer at 1 ms so we never
      * beat against Switch 2's 5 ms connection interval. */
     *(volatile uint32_t *)0x00845a00u = 1000u;
     if (stock_ll_tx_fifo_num() != 0u) {
         return 1;
+    }
     }
 #endif
 
@@ -1504,9 +1540,123 @@ int s2_send_input_report(void) {
     /* Feature status byte at 0x0b: 0x30 (or 0x38 if rumble bit 0x20 enabled) */
     rep[0x0b] = (s->enabled_features & S2_FEATURE_RUMBLE) ? 0x38u : 0x30u;
 
-    if ((s->enabled_features & S2_FEATURE_MOTION) && s->pairing_stage == 0u) {
+    /* Wired (first milestone): no motion; the console takes motion length 0 (Report 0x09 byte 0x0e). */
+    if (!usb && (s->enabled_features & S2_FEATURE_MOTION) && s->pairing_stage == 0u) {
         s2_pack_motion(rep);
     }
 
+    if (usb) {
+        return CALL_USB_SEND(rep, 63u, 0x09u) ? 0 : 1;
+    }
     return CALL_GATT_NOTIFY(BLS_CONN_HANDLE, S2_H_PRO2_INPUT, rep, 63);
 }
+
+#ifndef S2_BOND_DIAGNOSTICS
+/* =========================================================================
+ * Wired Pro Controller 2 (057e:2069), Hold Y + USB in switch2 builds.
+ * First milestone: enumeration, EP0 vendor requests, bulk command channel
+ * (same dispatcher as BLE, USB framing), Report 0x09 without motion, rumble.
+ * Layout follows the console USB capture of a real Pro Controller 2 (FW 1.1.5).
+ * ========================================================================= */
+
+void s2_usb_begin(void) {
+    s2_state_t *s = S2_STATE;
+    s2_usb_state_t *u = S2_USB;
+    u->stream = 0u;
+    u->rem_len = 0u;
+    s->pending_rsp_valid = 0u;
+    s->pending_q.valid = 0u;
+    s->enabled_features = 0u;
+}
+
+/* Called from the USB poll hook while latched: retry replies, pace Report 0x09 to 4 ms. */
+void s2_usb_poll(void) {
+    s2_usb_state_t *u = S2_USB;
+    if (!S2_USB_ON()) return;
+    if (S2_STATE->pending_rsp_valid != 0u) s2_flush_pending_response();
+    uint16_t now = (uint16_t)(CALL_GET_TICK() >> 10);
+    if (u->stream && (uint16_t)(now - u->last_tick) >= S2_USB_REPORT_TICKS &&
+        s2_send_input_report() == 0) {
+        u->last_tick = now;
+    }
+}
+
+/* EP0 vendor request c0 02 (16 B): firmware/type info + controller BD_ADDR (as in 15/01). */
+void s2_usb_info_c002(uint8_t out[16]) {
+    static const uint8_t kHead[10] = { 0x01, 0x01, 0x05, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00 };
+    for (unsigned i = 0; i < 10u; i++) out[i] = kHead[i];
+    s2_get_local_bdaddr(&out[10]);
+}
+
+/* Interrupt OUT Report 0x02: same HD rumble layout as the BLE output characteristic. */
+#ifndef S2_USB_TRACE
+void s2_usb_rumble(const uint8_t *buf, uint16_t len) {
+    s2_apply_rumble(buf, len);
+}
+#endif
+
+/* Device: class EF/02/01 (IAD), EP0 8 B (stock Telink), bcdDevice 1.01, no strings. */
+const uint8_t s2_usb_dev_desc[18] = {
+    0x12, 0x01, 0x00, 0x02, 0xef, 0x02, 0x01, 0x08,
+    0x7e, 0x05, 0x69, 0x20, 0x01, 0x01, 0x00, 0x00, 0x00, 0x01,
+};
+
+/* FW 1.1.5 two-interface layout. Telink endpoints differ from the real 0x81/0x01/0x02/0x82:
+ * only EP5/EP6 can receive, so HID = 0x84 IN / 0x05 OUT, vendor bulk = 0x06 OUT / 0x83 IN. */
+const uint8_t s2_usb_cfg_desc[S2_USB_DESC_CFG_LEN] = {
+    0x09, 0x02, 0x50, 0x00, 0x02, 0x01, 0x00, 0xc0, 0xfa,
+    0x08, 0x0b, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00,
+    0x09, 0x04, 0x00, 0x00, 0x02, 0x03, 0x00, 0x00, 0x00,
+    0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, S2_USB_DESC_REPORT_LEN, 0x00,
+    0x07, 0x05, 0x84, 0x03, 0x40, 0x00, 0x04,
+    0x07, 0x05, 0x05, 0x03, 0x40, 0x00, 0x04,
+    0x08, 0x0b, 0x01, 0x01, 0xff, 0x00, 0x00, 0x00,
+    0x09, 0x04, 0x01, 0x00, 0x02, 0xff, 0x00, 0x00, 0x00,
+    0x07, 0x05, 0x06, 0x02, 0x40, 0x00, 0x00,
+    0x07, 0x05, 0x83, 0x02, 0x40, 0x00, 0x00,
+};
+
+#ifndef S2_USB_TRACE /* trace builds drop it for space (the console never fetches it) */
+const uint8_t s2_usb_report_desc[S2_USB_DESC_REPORT_LEN] = {
+    0x05, 0x01, 0x09, 0x05, 0xa1, 0x01, 0x85, 0x05, 0x05, 0xff, 0x09, 0x01, 0x15, 0x00, 0x26, 0xff,
+    0x00, 0x95, 0x3f, 0x75, 0x08, 0x81, 0x02, 0x85, 0x09, 0x09, 0x01, 0x95, 0x02, 0x81, 0x02, 0x05,
+    0x09, 0x19, 0x01, 0x29, 0x15, 0x25, 0x01, 0x95, 0x15, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75,
+    0x03, 0x81, 0x03, 0x05, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x09, 0x30, 0x09, 0x31, 0x09, 0x33, 0x09,
+    0x35, 0x26, 0xff, 0x0f, 0x95, 0x04, 0x75, 0x0c, 0x81, 0x02, 0xc0, 0x05, 0xff, 0x09, 0x02, 0x26,
+    0xff, 0x00, 0x95, 0x34, 0x75, 0x08, 0x81, 0x02, 0x85, 0x02, 0x09, 0x01, 0x95, 0x3f, 0x91, 0x02,
+    0xc0,
+};
+#else
+extern const uint8_t wired_dinput_desc[145];
+#define s2_usb_report_desc wired_dinput_desc
+#endif
+
+#ifndef HOST_TEST
+extern const uint8_t *stock_usb_dev_desc(uint16_t *len);
+extern const uint8_t *stock_usb_cfg_desc(uint16_t *len);
+extern const uint8_t *stock_usb_hid_desc(uint16_t *len);
+extern const uint8_t *stock_usb_report_desc(uint16_t *len, uint8_t iface);
+
+/* Shared GET_DESCRIPTOR hook (hooks.s stubs pass idx in r2: 0 cfg, 1 dev, 4 HID, 5 report).
+ * switch2 builds leave the string getters stock: the Pro 2 descriptors carry no string indices. */
+__attribute__((section(".cave.usbdesc"), noinline, used))
+const uint8_t *wired_usb_desc_hook(uint16_t *len, uint32_t iface, uint32_t idx) {
+    static const uint8_t *const kDesc[6] = {
+        s2_usb_cfg_desc, s2_usb_dev_desc, 0, 0, &s2_usb_cfg_desc[26], s2_usb_report_desc,
+    };
+    static const uint8_t kLen[6] = { S2_USB_DESC_CFG_LEN, 18u, 0u, 0u, 9u, S2_USB_DESC_REPORT_LEN };
+    if (*(volatile uint8_t *)0x0084651bu != USB_MODE_SWITCH) {
+        if (idx == 0u) return stock_usb_cfg_desc(len);
+        if (idx == 1u) return stock_usb_dev_desc(len);
+        if (idx == 4u) return stock_usb_hid_desc(len);
+        return stock_usb_report_desc(len, (uint8_t)iface);
+    }
+    if (idx == 5u) { /* like stock D-Input: a report descriptor fetch marks EP4 IN ready */
+        *(volatile uint8_t *)0x00846519u = 2u;
+        *(volatile uint8_t *)0x0084651au = 2u;
+    }
+    *len = kLen[idx];
+    return kDesc[idx];
+}
+#endif /* !HOST_TEST */
+#endif /* !S2_BOND_DIAGNOSTICS */

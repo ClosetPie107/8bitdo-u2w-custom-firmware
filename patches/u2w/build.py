@@ -40,6 +40,10 @@ ELITE_HOOK_STOCK = {
     ".hook_usb_str_product": "fd 97 06 9b",
     ".hook_usb_hid_desc": "fd 97 61 9a",
     ".hook_usb_report_desc": "fd 97 6b 9a",
+    ".hook_usb_setup": "ff 97 38 9f",
+    ".hook_usb_setup_data": "ff 97 1b 9f",
+    ".hook_usb_ep6_rx": "fd 97 57 98",
+    ".hook_usb_ep6_vendor": "fe 97 3e 9a",
     ".elite_name_ptr": "68 b4 01 00",
     ".elite_pnp_ptr": "4c b5 01 00",
     ".elite_rumble_ptr": "35 d5 00 00",
@@ -91,6 +95,10 @@ STOCK_SYMS = {
     "stock_usb_out": 0x10EA0,
     "stock_usb_ep4_send": 0x10EF8,
     "stock_uart_request": 0x1045C,
+    "stock_usb_ctrl_send": 0x13640,
+    "stock_usb_setup": 0x1386C,
+    "stock_usb_ep6_rx": 0x10C04,
+    "stock_usb_ep6_vendor": 0x11FD8,
     "stock_usb_cfg_desc": 0x10C28,
     "stock_usb_hid_desc": 0x10C4C,
     "stock_usb_report_desc": 0x10C70,
@@ -142,6 +150,8 @@ def main() -> int:
         help="BLE console mode variant to build (default: switch2; switch1 builds Switch 1 Pro BLE HOGP for macOS/PC/Linux)",
     )
     parser.add_argument("--bond-diagnostics", action="store_true")
+    parser.add_argument("--usb-trace", action="store_true",
+                        help="switch2: record wired Pro 2 USB setup/bulk activity in RAM (read via c0 7f)")
     parser.add_argument(
         "--export-patch",
         type=Path,
@@ -156,6 +166,8 @@ def main() -> int:
         else (BUILD / "bond-diagnostics" if args.bond_diagnostics else BUILD)
     )
     defines = ["-DSW1_MODE"] if args.variant == "switch1" else (["-DS2_BOND_DIAGNOSTICS"] if args.bond_diagnostics else [])
+    if args.usb_trace:
+        defines.append("-DS2_USB_TRACE")
     wired_dinput_secs = {
         ".hook_usb_init", ".hook_usb_poll", ".hook_usb_vbus", ".hook_usb_out", ".wired_dinput_desc",
     }
@@ -163,13 +175,19 @@ def main() -> int:
         ".hook_usb_cfg_desc", ".hook_usb_dev_desc", ".hook_usb_str_mfr",
         ".hook_usb_str_product", ".hook_usb_hid_desc", ".hook_usb_report_desc",
     }
+    # Wired Pro Controller 2 (switch2 only): EP0 vendor requests and the EP6 bulk channel.
+    wired_pro2_secs = {
+        ".hook_usb_setup", ".hook_usb_setup_data", ".hook_usb_ep6_rx", ".hook_usb_ep6_vendor",
+    }
     sections = (
-        [s for s in PATCH_SECTIONS if s[0] not in wired_dinput_secs | wired_switch_secs]
+        [s for s in PATCH_SECTIONS if s[0] not in wired_dinput_secs | wired_switch_secs | wired_pro2_secs]
         if args.bond_diagnostics
         else [s for s in PATCH_SECTIONS if s[0] != ".hook_profile_leds"]
     )
-    if args.variant != "switch1":
-        sections = [s for s in sections if s[0] not in wired_switch_secs]
+    if args.variant == "switch1":
+        sections = [s for s in sections if s[0] not in wired_pro2_secs]
+    else:  # Pro Controller 2 descriptors have no string indices: keep the stock string getters
+        sections = [s for s in sections if s[0] not in {".hook_usb_str_mfr", ".hook_usb_str_product"}]
     tc32_bin = find_tc32_bin()
 
     build.mkdir(parents=True, exist_ok=True)
@@ -200,6 +218,8 @@ def main() -> int:
 
     elf = build / "patch.elf"
     ld_cmd = [ld, "-N", "-T", str(PATCHES / "link.ld"), "--no-check-sections"]
+    usb_reserve = (160 if args.usb_trace else 32) if args.variant == "switch2" and not args.bond_diagnostics else 0
+    ld_cmd += ["--defsym", f"wired_usb_ram_reserve={usb_reserve}"]
     for name, addr in STOCK_SYMS.items():
         ld_cmd += ["--defsym", f"{name}={addr:#x}"]
     ld_cmd += objs + ["-o", str(elf)]

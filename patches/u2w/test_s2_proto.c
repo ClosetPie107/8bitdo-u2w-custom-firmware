@@ -130,6 +130,28 @@ void host_get_imu(int16_t *ax, int16_t *ay, int16_t *az,
 }
 uint32_t host_get_system_tick(void) { return mock_sys_tick; }
 
+/* Wired Pro Controller 2 transport mocks */
+s2_usb_state_t g_s2_usb_test_state;
+uint8_t g_sw1_test_usb;
+static uint8_t last_bulk[128];
+static int last_bulk_len, bulk_calls, bulk_busy;
+int host_usb_bulk_send(const uint8_t *p, uint8_t len) {
+    if (bulk_busy) return -1;
+    bulk_calls++;
+    last_bulk_len = len;
+    memcpy(last_bulk, p, len);
+    return 0;
+}
+static uint8_t last_usb[64];
+static int usb_calls, last_usb_id, last_usb_len;
+int host_usb_send(const uint8_t *p, uint32_t len, uint8_t report_id) {
+    usb_calls++;
+    last_usb_id = report_id;
+    last_usb_len = (int)len;
+    memcpy(last_usb, p, len);
+    return 1; /* stock_usb_ep4_send: 1 = queued */
+}
+
 static uint32_t test_get_bits(const uint8_t *buf, unsigned start, unsigned width) {
     uint32_t w = (uint32_t)buf[start >> 3]
                | ((uint32_t)buf[(start >> 3) + 1] << 8)
@@ -758,6 +780,127 @@ int main(void) {
     assert(memcmp(g_s2_test_state.ltk, &v4_record[4], 16u) == 0);
     assert(memcmp(g_s2_test_state.host_addr, &v4_record[20], 6u) == 0);
     printf("PASS: v4 record migration (including 2.4 GHz first-save) verified!\n");
+
+#ifndef S2_BOND_DIAGNOSTICS
+    /* 12. Wired Pro Controller 2 (USB, latch 2): descriptors, framing, init, reports */
+    {
+        /* Config descriptor: 80 B, 2 interfaces, endpoints 0x84/0x05 (HID) and 0x06/0x83 (bulk) */
+        assert(s2_usb_cfg_desc[2] == S2_USB_DESC_CFG_LEN && s2_usb_cfg_desc[4] == 2u);
+        unsigned off = 0, eps = 0, total = 0;
+        const uint8_t want_eps[4][2] = { { 0x84, 3 }, { 0x05, 3 }, { 0x06, 2 }, { 0x83, 2 } };
+        while (off < S2_USB_DESC_CFG_LEN) {
+            uint8_t bl = s2_usb_cfg_desc[off], ty = s2_usb_cfg_desc[off + 1];
+            assert(bl >= 2u);
+            if (ty == 0x05u) {
+                assert(eps < 4u && s2_usb_cfg_desc[off + 2] == want_eps[eps][0] &&
+                       s2_usb_cfg_desc[off + 3] == want_eps[eps][1] && s2_usb_cfg_desc[off + 4] == 64u);
+                eps++;
+            }
+            if (ty == 0x21u) assert(off == 26u && s2_usb_cfg_desc[off + 7] == S2_USB_DESC_REPORT_LEN);
+            off += bl; total += bl;
+        }
+        assert(total == S2_USB_DESC_CFG_LEN && eps == 4u);
+        assert(s2_usb_dev_desc[0] == 18u && s2_usb_dev_desc[9] == 0x05u && s2_usb_dev_desc[10] == 0x69u &&
+               s2_usb_dev_desc[11] == 0x20u && s2_usb_dev_desc[14] == 0u && s2_usb_dev_desc[15] == 0u);
+        assert(s2_usb_report_desc[0] == 0x05u && s2_usb_report_desc[S2_USB_DESC_REPORT_LEN - 1] == 0xc0u);
+        /* c0 03 = simulated flash 0x013000.., c0 02 = 10 B info + BD_ADDR */
+        assert(s2_usb_info_013000[18] == 0x7eu && s2_usb_info_013000[20] == 0x69u && s2_usb_info_013000[63] == 0xffu);
+        uint8_t info[16];
+        s2_usb_info_c002(info);
+        assert(info[0] == 1u && info[2] == 5u && info[6] == 0x0cu && info[9] == 0u);
+
+        memset(&g_s2_test_state, 0, sizeof(g_s2_test_state));
+        g_sw1_test_usb = 1u;
+        g_s2_usb_test_state.stream = 1u;
+        g_s2_usb_test_state.rem_len = 5u;
+        s2_usb_begin();
+        assert(g_s2_usb_test_state.stream == 0u && g_s2_usb_test_state.rem_len == 0u);
+        int noti_before = last_noti_len;
+        (void)noti_before;
+
+        /* 07/01 -> USB header 07 01 00 01 00 f8 00 00 + Z1, on bulk (not GATT) */
+        const uint8_t c0701[8] = { 0x07, 0x91, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00 };
+        bulk_calls = 0;
+        s2_handle_command_bytes(0u, c0701, 8u);
+        const uint8_t r0701[9] = { 0x07, 0x01, 0x00, 0x01, 0x00, 0xf8, 0x00, 0x00, 0x00 };
+        assert(bulk_calls == 1 && last_bulk_len == 9 && memcmp(last_bulk, r0701, 9) == 0);
+
+        /* 03/0D (USB init) -> 01 00 00 00 and starts Report 0x09 */
+        const uint8_t c030d[16] = { 0x03, 0x91, 0x00, 0x0d, 0x00, 0x08, 0x00, 0x00,
+                                    0x01, 0x00, 0xf3, 0xb9, 0x34, 0x8c, 0x81, 0x78 };
+        s2_handle_command_bytes(0u, c030d, 16u);
+        const uint8_t r030d[12] = { 0x03, 0x01, 0x00, 0x0d, 0x00, 0xf8, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00 };
+        assert(last_bulk_len == 12 && memcmp(last_bulk, r030d, 12) == 0 && g_s2_usb_test_state.stream == 1u);
+
+        /* 02/04 flash read 0x40 @ 0x013080 -> 80 B reply (bulk send splits 64 + 16) */
+        const uint8_t c0204[16] = { 0x02, 0x91, 0x00, 0x04, 0x00, 0x08, 0x00, 0x00,
+                                    0x40, 0x7e, 0x00, 0x00, 0x80, 0x30, 0x01, 0x00 };
+        s2_handle_command_bytes(0u, c0204, 16u);
+        const uint8_t h0204[17] = { 0x02, 0x01, 0x00, 0x04, 0x00, 0xf8, 0x00, 0x00,
+                                    0x40, 0x00, 0x00, 0x00, 0x80, 0x30, 0x01, 0x00, 0x01 };
+        assert(last_bulk_len == 80 && memcmp(last_bulk, h0204, 17) == 0 && last_bulk[17] == 0xadu);
+
+        /* Busy bulk IN: reply stays pending and s2_usb_poll retries it */
+        bulk_busy = 1;
+        int before = bulk_calls;
+        s2_handle_command_bytes(0u, c0701, 8u);
+        assert(bulk_calls == before && g_s2_test_state.pending_rsp_valid != 0u);
+        bulk_busy = 0;
+        g_s2_usb_test_state.stream = 0u;
+        s2_usb_poll();
+        assert(bulk_calls == before + 1 && memcmp(last_bulk, r0701, 9) == 0 &&
+               g_s2_test_state.pending_rsp_valid == 0u);
+
+        /* Report 0x09 on EP4, 63 B, paced to 4 ms, no motion even with the motion feature on */
+        g_s2_usb_test_state.stream = 1u;
+        g_s2_test_state.enabled_features = 0xffu;
+        mock_sys_tick = 1000u << 10;
+        g_s2_usb_test_state.last_tick = 0u;
+        usb_calls = 0;
+        s2_usb_poll();
+        assert(usb_calls == 1 && last_usb_id == 0x09 && last_usb_len == 63 && last_usb[0x0e] == 0u);
+        mock_sys_tick += (S2_USB_REPORT_TICKS - 1u) << 10;
+        s2_usb_poll();
+        assert(usb_calls == 1);
+        mock_sys_tick += 1u << 10;
+        s2_usb_poll();
+        assert(usb_calls == 2 && last_usb[0] == (uint8_t)(last_usb[0]));
+
+        /* Wired 15/01 pairing is answered even with an existing bond and no Pair window */
+        g_s2_test_state.have_ltk = S2_BOND_VALID;
+        g_s2_test_state.flags = 0u;
+        const uint8_t c1501[22] = { 0x15, 0x91, 0x00, 0x01, 0x00, 0x0e, 0x00, 0x00, 0x00, 0x02,
+                                    0xf3, 0xb9, 0x34, 0x8c, 0x81, 0x78, 0xf2, 0xb9, 0x34, 0x8c, 0x81, 0x78 };
+        before = bulk_calls;
+        s2_handle_command_bytes(0u, c1501, 22u);
+        assert(bulk_calls == before + 1 && last_bulk_len == 17 && last_bulk[0] == 0x15u &&
+               last_bulk[5] == 0xf8u && last_bulk[8] == 0x01u && last_bulk[9] == 0x04u &&
+               g_s2_test_state.pairing_stage == 1u);
+        /* Wired 15/02 straight after 15/01 confirms the stored bond LTK (doc example vector) */
+        const uint8_t ltk_doc[16] = { 0x69, 0xf5, 0x07, 0x50, 0xae, 0x58, 0x74, 0xc5,
+                                      0x04, 0x83, 0x6f, 0x43, 0x82, 0x0f, 0xdc, 0x5b };
+        memcpy(g_s2_test_state.ltk, ltk_doc, 16);
+        const uint8_t c1502[25] = { 0x15, 0x91, 0x00, 0x02, 0x00, 0x11, 0x00, 0x00, 0x00,
+                                    0x6f, 0xc6, 0xdf, 0x8a, 0xd8, 0xfe, 0xdf, 0x15,
+                                    0xbb, 0x8c, 0x15, 0xe9, 0x1f, 0x32, 0x05, 0x44 };
+        s2_handle_command_bytes(0u, c1502, 25u);
+        const uint8_t b2_doc[16] = { 0x13, 0x4c, 0x97, 0xf5, 0x11, 0xb9, 0xb6, 0xdd,
+                                     0x4d, 0x86, 0xfd, 0x40, 0xf5, 0x36, 0xe9, 0xed };
+        assert(last_bulk_len == 25 && last_bulk[3] == 0x02u && last_bulk[8] == 0x01u &&
+               memcmp(&last_bulk[9], b2_doc, 16) == 0 && g_s2_test_state.pairing_stage == 3u);
+        g_s2_test_state.pairing_stage = 0u;
+
+        /* Not latched: replies go back to GATT with BT framing */
+        g_sw1_test_usb = 0u;
+        g_s2_test_state.cccd_resp1[0] = 1u;
+        before = bulk_calls;
+        s2_handle_command_bytes(0u, (const uint8_t[8]){ 0x07, 0x91, 0x01, 0x01, 0, 0, 0, 0 }, 8u);
+        assert(bulk_calls == before && last_noti_buf[2] == 0x01u && last_noti_buf[4] == 0x10u &&
+               last_noti_buf[5] == 0x78u);
+        printf("PASS: Wired Pro Controller 2 descriptors, USB framing, 03/0D init, split flash reply, "
+               "retry & paced Report 0x09 verified!\n");
+    }
+#endif
 
 #ifdef S2_BOND_DIAGNOSTICS
     memset(mock_diag_flash, 0xff, sizeof(mock_diag_flash));
