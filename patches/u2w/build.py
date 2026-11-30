@@ -51,6 +51,9 @@ ELITE_HOOK_STOCK = {
 }
 
 STOCK_SYMS = {
+    "stock_copy_bytes": 0x135F0,
+    "stock_compare_bytes": 0x13578,
+    "stock_fill_bytes": 0x135DC,
     "stock_ll_init_slave": 0x161BC,
     "stock_matrix_set_all_columns": 0x0ED74,
     "stock_matrix_set_column": 0x0ECD0,

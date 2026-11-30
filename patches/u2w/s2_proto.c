@@ -11,6 +11,20 @@
 #include "s2_state.h"
 
 #ifdef HOST_TEST
+#include <string.h>
+#define record_copy(dst, src, len) memcpy((dst), (src), (len))
+#define record_zero(dst, len) memset((dst), 0, (len))
+#define record_equal(a, b, len) (memcmp((a), (b), (len)) == 0)
+#else
+extern void stock_copy_bytes(void *dst, const void *src, unsigned len);
+extern void stock_fill_bytes(void *dst, unsigned value, unsigned len);
+extern int stock_compare_bytes(const void *a, const void *b, unsigned len);
+#define record_copy(dst, src, len) stock_copy_bytes((dst), (src), (len))
+#define record_zero(dst, len) stock_fill_bytes((dst), 0u, (len))
+#define record_equal(a, b, len) (stock_compare_bytes((a), (b), (len)) == 0)
+#endif
+
+#ifdef HOST_TEST
 extern int host_gatt_notify(uint16_t conn_h, uint16_t att_h, const uint8_t *p, int len);
 extern int host_ll_ltk_reply(uint16_t conn_h, const uint8_t *ltk);
 extern int host_ll_ltk_neg_reply(uint16_t conn_h);
@@ -46,6 +60,7 @@ extern int  stock_ll_ltk_reply(uint16_t conn_h, const uint8_t *ltk);
 extern int  stock_ll_ltk_neg_reply(uint16_t conn_h);
 extern int  stock_ll_set_adv_data(const uint8_t *p, uint8_t len);
 extern uint8_t stock_get_battery_pct(void);
+extern uint8_t stock_is_non_ble(void);
 extern void stock_get_imu(int16_t *ax, int16_t *ay, int16_t *az,
                           int16_t *gx, int16_t *gy, int16_t *gz);
 extern void stock_flash_erase_sector(uint32_t addr);
@@ -188,7 +203,7 @@ const uint8_t s2_usb_info_013000[64] S2_TAIL_DATA = {
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
 };
 /* Bytes 4..15 are 3 LE float32 gyro zero-bias values; zero them for U2W IMU. */
-static const uint8_t kFlash_013040[4] = { 0x3b, 0xe0, 0xd3, 0x41 };
+static const uint8_t kFlash_013040[4] S2_TAIL_DATA = { 0x3b, 0xe0, 0xd3, 0x41 };
 static const uint8_t kFlash_013080[49] S2_TAIL_DATA = {
     0x01, 0xad, 0xd9, 0x9a, 0x55, 0x56, 0x65, 0xa0, 0x00, 0x0a, 0xa0, 0x00, 0x0a, 0xe2, 0x20, 0x0e,
     0xe2, 0x20, 0x0e, 0x9a, 0xad, 0xd9, 0x9a, 0xad, 0xd9, 0x0a, 0xa5, 0x50, 0x0a, 0xa5, 0x50, 0x2f,
@@ -196,24 +211,33 @@ static const uint8_t kFlash_013080[49] S2_TAIL_DATA = {
     0x5f,
 };
 /* 0x0130c0..0x0130e7 matches 0x013080..0x0130a7; only bytes 40..48 differ. */
-static const uint8_t kFlash_0130C0_tail[9] = {
+static const uint8_t kFlash_0130C0_tail[9] S2_TAIL_DATA = {
     0x2c, 0x08, 0x84, 0xd1, 0x65, 0x63, 0x2a, 0x26, 0x62,
 };
 static const uint8_t kFlash_013100_tail[12] = {
     0xa6, 0xf2, 0x62, 0xbd, 0xa8, 0x00, 0x08, 0x3d, 0x2f, 0xed, 0x20, 0x41,
 };
 
-static uint8_t sim_flash_byte(uint32_t a) {
-    if (a >= 0x013000u && a < 0x013040u) return s2_usb_info_013000[a - 0x013000u];
-    if (a >= 0x013040u && a < 0x013050u) return a < 0x013044u ? kFlash_013040[a - 0x013040u] : 0u;
-    if (a >= 0x013080u && a < 0x0130b1u) return kFlash_013080[a - 0x013080u];
-    if (a >= 0x0130c0u && a < 0x0130f1u) {
-        uint32_t off = a - 0x0130c0u;
-        return off < 40u ? kFlash_013080[off] : kFlash_0130C0_tail[off - 40u];
-    }
-    if (a >= 0x013100u && a < 0x013118u) {
-        uint32_t off = a - 0x013100u;
-        return off < 12u ? 0u : kFlash_013100_tail[off - 12u];
+static __attribute__((noinline)) uint8_t sim_flash_byte(uint32_t a) {
+    unsigned off = a - 0x013000u;
+    unsigned byte = off & 63u;
+    switch (off >> 6) {
+    case 0: return s2_usb_info_013000[byte];
+    case 1:
+        if (byte < 4u) return kFlash_013040[byte];
+        if (byte < 16u) return 0u;
+        break;
+    case 2:
+        if (byte < 49u) return kFlash_013080[byte];
+        break;
+    case 3:
+        if (byte < 40u) return kFlash_013080[byte];
+        if (byte < 49u) return kFlash_0130C0_tail[byte - 40u];
+        break;
+    case 4:
+        if (byte < 12u) return 0u;
+        if (byte < 24u) return kFlash_013100_tail[byte - 12u];
+        break;
     }
     return 0xffu;
 }
@@ -519,12 +543,8 @@ static void s2_handle_pairing(
         if (s->pairing_stage < 3u) {
             return;
         }
-        for (int i = 0; i < 16; i++) {
-            s->ltk[i] = s->scratch.pair.pending_ltk[i];
-        }
-        for (int i = 0; i < 6; i++) {
-            s->host_addr[i] = s->scratch.pair.pending_host_addr[i];
-        }
+        record_copy(s->ltk, s->scratch.pair.pending_ltk, 16u);
+        record_copy(s->host_addr, s->scratch.pair.pending_host_addr, 6u);
         s->have_ltk = S2_BOND_VALID | S2_BOND_DIRTY;
 #ifdef S2_BOND_DIAGNOSTICS
         s->bond_diagnostics |= 0x02u;  /* Pairing reached finalization. */
@@ -601,22 +621,11 @@ static void s2_handle_vibration_cmd(uint8_t sub, const uint8_t *payload, uint16_
         s2_stop_rumble();
         return;
     }
-    uint8_t level = 150u;
-    uint8_t duration = 12u; /* 120 ms at the stock 10 ms motor tick */
-    if (sample == 1u) {
-        level = 160u;
-        duration = 20u; /* 200 ms buzz (e.g. vibration toggle) */
-    } else if (sample == 2u) {
-        level = 255u;
-        duration = 80u; /* 800 ms Search for Controllers */
-    } else if (sample == 3u) {
-        level = 110u;
-        duration = 8u;  /* 80 ms crisp connect confirmation */
-    } else if (sample == 5u) {
-        level = 180u;
-        duration = 15u;
-    }
-    CALL_SET_RUMBLE(level, level, duration);
+    static const uint8_t kBuzz[5][2] = {
+        { 160u, 20u }, { 255u, 80u }, { 110u, 8u }, { 150u, 12u }, { 180u, 15u },
+    };
+    unsigned index = sample <= 5u ? sample - 1u : 3u;
+    CALL_SET_RUMBLE(kBuzz[index][0], kBuzz[index][0], kBuzz[index][1]);
     S2_STATE->flags |= S2_FLAG_RUMBLE_ACTIVE;
 }
 
@@ -881,11 +890,9 @@ void s2_save_bond_diagnostics(void) {
 #endif
 
 static uint16_t s2_crc16_byte(uint16_t crc, uint8_t b) {
-    crc ^= (uint16_t)b << 8;
-    for (unsigned bit = 0; bit < 8u; bit++) {
-        crc = (crc & 0x8000u) ? (uint16_t)(((uint32_t)crc << 1) ^ 0x1021u) : (uint16_t)(crc << 1);
-    }
-    return crc;
+    unsigned x = (crc >> 8) ^ b;
+    x ^= x >> 4;
+    return (uint16_t)((crc << 8) ^ (x << 12) ^ (x << 5) ^ x);
 }
 
 static uint16_t s2_bond_crc(const uint8_t *rec) {
@@ -941,7 +948,7 @@ static uint32_t s2_bond_latest(uint8_t *rec) {
                  && s2_bond_valid(backup);
     if (backup_ok && (!primary_ok ||
         (uint8_t)(s2_bond_generation(backup) - s2_bond_generation(rec)) == 1u)) {
-        for (unsigned i = 0; i < sizeof(backup); i++) rec[i] = backup[i];
+        record_copy(rec, backup, sizeof(backup));
         return S2_BOND_BACKUP_SECTOR;
     }
     return primary_ok ? S2_BOND_SECTOR : 0u;
@@ -998,29 +1005,45 @@ uint8_t s2_cfg_load(void) {
     return b.cfg;
 }
 
-void s2_bond_load(void) {
+#if !defined(HOST_TEST) && !defined(S2_BOND_DIAGNOSTICS)
+#define S2_WIRED_IDENTITY 1
+#endif
+
+static __attribute__((noinline)) void s2_load_identity(unsigned wired) {
     s2_state_t *s = S2_STATE;
     uint8_t rec[S2_BOND_RECORD_SIZE];
-    if (!s2_bond_latest(rec)) return;
+    int found = s2_bond_latest(rec) != 0u;
+    if (!wired && !found) return;
     s2_bt_boot_t b;
-    s2_rec_decode(rec, 1, &b);
-    if ((b.s2_bond_mask & (uint8_t)(1u << b.slot)) == 0u) return;
-    unsigned off = s2_slot_bond_off(b.slot);
-    for (unsigned i = 0; i < sizeof(s->ltk); i++) s->ltk[i] = rec[off + i];
-    for (unsigned i = 0; i < sizeof(s->host_addr); i++) s->host_addr[i] = rec[off + 16u + i];
+    s2_rec_decode(rec, found, &b);
+    uint8_t slot = b.slot;
+#ifdef S2_WIRED_IDENTITY
+    if (wired) {
+        slot = b.last_mode_slots & 3u;
+        uint8_t *mac = (uint8_t *)0x008449e4u;
+        record_copy(mac, (const void *)0x00846d54u, 6u);
+        s2_derive_slot_mac(mac, slot, found ? s2_rec_mac_gen(rec, slot) : 0u);
+        s->have_ltk = 0u;
+    }
+#endif
+    if ((b.s2_bond_mask & (uint8_t)(1u << slot)) == 0u) return;
+    unsigned off = s2_slot_bond_off(slot);
+    typedef char bond_fields_adjacent[
+        offsetof(s2_state_t, host_addr) == offsetof(s2_state_t, ltk) + 16u ? 1 : -1];
+    (void)sizeof(bond_fields_adjacent);
+    record_copy((uint8_t *)s + offsetof(s2_state_t, ltk), rec + off, 22u);
     s->have_ltk = S2_BOND_VALID;
+}
+
+void s2_bond_load(void) {
+    s2_load_identity(0u);
 }
 
 static int s2_bond_same(const uint8_t *rec, const s2_bt_boot_t *b, const s2_state_t *s) {
     if ((b->s2_bond_mask & (uint8_t)(1u << b->slot)) == 0u) return 0;
     unsigned off = s2_slot_bond_off(b->slot);
-    for (unsigned i = 0; i < sizeof(s->ltk); i++) {
-        if (rec[off + i] != s->ltk[i]) return 0;
-    }
-    for (unsigned i = 0; i < sizeof(s->host_addr); i++) {
-        if (rec[off + 16u + i] != s->host_addr[i]) return 0;
-    }
-    return 1;
+    const uint8_t *bond = (const uint8_t *)s + offsetof(s2_state_t, ltk);
+    return record_equal(rec + off, bond, 22u);
 }
 
 static int s2_flash_commit_record(uint32_t latest, uint8_t rec[S2_BOND_RECORD_SIZE]) {
@@ -1037,10 +1060,7 @@ static int s2_flash_commit_record(uint32_t latest, uint8_t rec[S2_BOND_RECORD_SI
     }
     if (!s2_flash_program(dest, S2_BOND_RECORD_SIZE, rec, erase_sector) ||
         !s2_flash_read_bytes(dest, sizeof(cur), cur)) return 0;
-    for (unsigned i = 0; i < sizeof(cur); i++) {
-        if (cur[i] != rec[i]) return 0;
-    }
-    return 1;
+    return record_equal(cur, rec, sizeof(cur));
 }
 
 static int s2_record_commit(uint32_t latest, const uint8_t *cur, uint8_t rec[S2_BOND_RECORD_SIZE],
@@ -1071,9 +1091,15 @@ static void s2_copy_bonds_from_cur(uint8_t rec[S2_BOND_RECORD_SIZE], uint32_t la
     for (uint8_t s = 0u; s < 4u; s++) {
         if ((bond_mask & (uint8_t)(1u << s)) && (s == 3u || cur[26] >= 6u)) {
             unsigned off = s2_slot_bond_off(s);
-            for (unsigned i = 0u; i < 22u; i++) rec[off + i] = cur[off + i];
+            record_copy(rec + off, cur + off, 22u);
         }
     }
+}
+
+static __attribute__((noinline)) void s2_prepare_record(
+        uint8_t rec[S2_BOND_RECORD_SIZE], uint32_t latest, const uint8_t *cur, uint8_t mask) {
+    record_zero(rec, S2_BOND_RECORD_SIZE);
+    s2_copy_bonds_from_cur(rec, latest, cur, mask);
 }
 
 int s2_cfg_save_bt(s2_bt_boot_t *b, uint8_t bump_mac) {
@@ -1094,8 +1120,7 @@ int s2_cfg_save_bt(s2_bt_boot_t *b, uint8_t bump_mac) {
     }
 
     uint8_t rec[S2_BOND_RECORD_SIZE];
-    for (unsigned i = 0; i < sizeof(rec); i++) rec[i] = 0u;
-    s2_copy_bonds_from_cur(rec, latest, cur, mask);
+    s2_prepare_record(rec, latest, cur, mask);
     return s2_record_commit(latest, cur, rec, b, bump_mac);
 }
 
@@ -1174,17 +1199,18 @@ static void s2_bond_save(void) {
     uint32_t latest = s2_bond_latest(cur);
     s2_bt_boot_t b;
     s2_rec_decode(cur, latest != 0u, &b);
+#ifdef S2_WIRED_IDENTITY
+    if (S2_USB_ON() && stock_is_non_ble()) b.slot = b.last_mode_slots & 3u;
+#endif
     if (latest && cur[26] >= 6u && s2_bond_same(cur, &b, s)) {
         s->have_ltk = S2_BOND_VALID;
         return;
     }
 
     uint8_t rec[S2_BOND_RECORD_SIZE];
-    for (unsigned i = 0; i < sizeof(rec); i++) rec[i] = 0u;
-    s2_copy_bonds_from_cur(rec, latest, cur, b.s2_bond_mask);
+    s2_prepare_record(rec, latest, cur, b.s2_bond_mask);
     unsigned off = s2_slot_bond_off(b.slot);
-    for (unsigned i = 0; i < sizeof(s->ltk); i++) rec[off + i] = s->ltk[i];
-    for (unsigned i = 0; i < sizeof(s->host_addr); i++) rec[off + 16u + i] = s->host_addr[i];
+    record_copy(rec + off, (const uint8_t *)s + offsetof(s2_state_t, ltk), 22u);
     b.s2_bond_mask |= (uint8_t)(1u << b.slot);
 
 #ifdef S2_BOND_DIAGNOSTICS
@@ -1195,6 +1221,18 @@ static void s2_bond_save(void) {
 #ifdef S2_BOND_DIAGNOSTICS
     s->bond_diagnostics |= 0x40u;  /* Readback matched. */
 #endif
+}
+
+/* Once registration is complete and the reply has been queued, attempt the save once. */
+static __attribute__((noinline)) void s2_commit_ready_bond(void) {
+    s2_state_t *s = S2_STATE;
+    if (!(s->have_ltk & S2_BOND_READY) || (s->flags & S2_FLAG_BOND_ATTEMPTED) ||
+        !s->enabled_features || s->pending_rsp_valid) return;
+#ifdef S2_BOND_DIAGNOSTICS
+    s->bond_diagnostics |= 0x10u;
+#endif
+    s->flags |= S2_FLAG_BOND_ATTEMPTED;
+    s2_bond_save();
 }
 
 /* 16 MHz system tick shifted by 16 (~244.14 Hz). */
@@ -1252,14 +1290,7 @@ void s2_service_ble(uint16_t tick, uint8_t connected, uint8_t encrypted, uint8_t
     /* Defer flash bond commit until Switch 2 finishes registration (enabled_features != 0)
      * and no response is pending, so the blocking 4 KiB SPI sector erase cannot drop BLE
      * connection events mid-pairing. */
-    if (connected && (s->have_ltk & S2_BOND_READY) && (s->flags & S2_FLAG_BOND_ATTEMPTED) == 0u &&
-        s->enabled_features != 0u && s->pending_rsp_valid == 0u) {
-#ifdef S2_BOND_DIAGNOSTICS
-        s->bond_diagnostics |= 0x10u;  /* Save started. */
-#endif
-        s->flags |= S2_FLAG_BOND_ATTEMPTED;
-        s2_bond_save();
-    }
+    if (connected) s2_commit_ready_bond();
 }
 
 void s2_on_ble_disconnect(uint16_t tick, uint8_t pairing) {
@@ -1487,13 +1518,11 @@ static void s2_pack_motion(uint8_t rep[63], unsigned usb) {
  * ========================================================================= */
 
 static void pack_stick_word(uint8_t *dst, uint32_t raw) {
-    uint8_t x8 = (uint8_t)(255u - ((raw >> 8) & 0xffu));
-    uint8_t y8 = (uint8_t)(255u - ((raw >> 24) & 0xffu));
-    uint16_t xv = (uint16_t)(((uint16_t)x8 << 4) | (x8 >> 4));
-    uint16_t yv = (uint16_t)(((uint16_t)y8 << 4) | (y8 >> 4));
-    dst[0] = (uint8_t)(xv & 0xffu);
-    dst[1] = (uint8_t)(((yv & 0x0fu) << 4) | ((xv >> 8) & 0x0fu));
-    dst[2] = (uint8_t)((yv >> 4) & 0xffu);
+    uint8_t x = (uint8_t)~(raw >> 8);
+    uint8_t y = (uint8_t)~(raw >> 24);
+    dst[0] = (uint8_t)((x << 4) | (x >> 4));
+    dst[1] = (uint8_t)((y & 0xf0u) | (x >> 4));
+    dst[2] = y;
 }
 
 int s2_send_input_report(void) {
@@ -1599,6 +1628,13 @@ int s2_send_input_report(void) {
 void s2_usb_begin(void) {
     s2_state_t *s = S2_STATE;
     s2_usb_state_t *u = S2_USB;
+#ifdef S2_WIRED_IDENTITY
+    if (stock_is_non_ble()) {
+        s2_load_identity(1u);
+        s->pairing_stage = 0u;
+        s->flags &= (uint8_t)~S2_FLAG_BOND_ATTEMPTED;
+    }
+#endif
     u->stream = 0u;
     u->rem_len = 0u;
     s->pending_rsp_valid = 0u;
@@ -1610,7 +1646,14 @@ void s2_usb_begin(void) {
 void s2_usb_poll(void) {
     s2_usb_state_t *u = S2_USB;
     if (!S2_USB_ON()) return;
-    if (S2_STATE->pending_rsp_valid != 0u) s2_flush_pending_response();
+    s2_state_t *s = S2_STATE;
+    if (s->pending_rsp_valid != 0u) s2_flush_pending_response();
+#ifdef S2_WIRED_IDENTITY
+    if ((s->have_ltk & S2_BOND_READY) && !u->rem_len &&
+        (*(const volatile uint8_t *)0x00800123u & 1u) == 0u && stock_is_non_ble()) {
+        s2_commit_ready_bond();
+    }
+#endif
     uint16_t now = (uint16_t)(CALL_GET_TICK() >> 10);
     if (u->stream && (uint16_t)(now - u->last_tick) >= S2_USB_REPORT_TICKS &&
         s2_send_input_report() == 0) {
