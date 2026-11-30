@@ -101,6 +101,7 @@ PATCH_SECTIONS: list[tuple[str, int, int]] = [
     (".elite_map_ptr", 0x1B934, 4),
     (".wired_dinput_desc", 0x1BC8C, 145),
     (".cave_elite", 0x1C75C, 0x300),
+    (".cave_tail", 0x286B0, 0x150),
 ]
 PATCH_SECTION_MAP: dict[str, tuple[int, int]] = {
     name: (addr, max_len) for name, addr, max_len in PATCH_SECTIONS
@@ -299,7 +300,7 @@ def apply_patch_file(stock: bytes, patch_path: Path) -> bytes:
                 raise ValueError(f"section {name} overlaps {prev_name}")
         placed_ranges.append((img_off, img_end, name))
 
-        if name in (".cave", ".cave_elite") and any(b != 0 for b in buf[img_off:img_end]):
+        if name in (".cave", ".cave_elite", ".cave_tail") and any(b != 0 for b in buf[img_off:img_end]):
             raise ValueError(f"cave at {flash_addr:#x} is not all zeros in stock")
         buf[img_off:img_end] = blob
 

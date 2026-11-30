@@ -118,6 +118,8 @@ SECTIONS
     .elite_map_ptr 0x0001b934 : { LONG(elite_map_ram) }
     .wired_dinput_desc 0x0001bc8c : { *(.wired_dinput_desc) }
 
+    /* In-payload zero padding after the peer image and its checksum (0x286b0..0x28800). */
+    .cave_tail 0x000286b0 : { *(.cave.tail.data) }
     /DISCARD/ : {
         *(.comment)
         *(.ARM.*)

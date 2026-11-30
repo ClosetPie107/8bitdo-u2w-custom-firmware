@@ -188,6 +188,8 @@ def main() -> int:
         sections = [s for s in sections if s[0] not in wired_pro2_secs]
     else:  # Pro Controller 2 descriptors have no string indices: keep the stock string getters
         sections = [s for s in sections if s[0] not in {".hook_usb_str_mfr", ".hook_usb_str_product"}]
+    if args.variant == "switch1":  # .cave_tail holds switch2 constants only
+        sections = [s for s in sections if s[0] != ".cave_tail"]
     tc32_bin = find_tc32_bin()
 
     build.mkdir(parents=True, exist_ok=True)
@@ -256,7 +258,7 @@ def main() -> int:
         if len(blob) > max_len:
             raise RuntimeError(f"section {sec} size {len(blob)} > max {max_len}")
         img_off = flash_addr - APP_START
-        if sec in (".cave", ".cave_elite") and any(b != 0 for b in buf[img_off : img_off + len(blob)]):
+        if sec in (".cave", ".cave_elite", ".cave_tail") and any(b != 0 for b in buf[img_off : img_off + len(blob)]):
             raise RuntimeError(f"cave at {flash_addr:#x} is not all zeros in stock!")
         if sec in ELITE_HOOK_STOCK:
             expected = bytes.fromhex(ELITE_HOOK_STOCK[sec])
