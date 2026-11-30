@@ -514,6 +514,28 @@ int main(void) {
         sw1_usb_out(out01, 16u);
         assert(last_usb_id == 0x21u && last_usb_buf[12] == 0x90u && last_usb_buf[18] == 24u);
         assert(last_usb_buf[19 + 7] == 0x40u);
+        /* Device info tail matches real Pro / 8BitDo dongle: ... 03 01 */
+        out01[10] = 0x02u;
+        sw1_usb_out(out01, 11u);
+        assert(last_usb_buf[24] == 0x03u && last_usb_buf[25] == 0x01u);
+        /* Serial reads 0xff, 0x6012..0x6013 = 03 a0 */
+        out01[10] = 0x10u;
+        out01[11] = 0x00u; out01[12] = 0x60u; out01[15] = 20u;
+        sw1_usb_out(out01, 16u);
+        for (unsigned i = 0; i < 16u; i++) assert(last_usb_buf[19 + i] == 0xffu);
+        assert(last_usb_buf[19 + 0x12] == 0x03u && last_usb_buf[19 + 0x13] == 0xa0u);
+        /* Console USB pairing: subcmd 0x01 arg 0x04 -> ACK 0x81, data 03 */
+        out01[10] = 0x01u; out01[11] = 0x04u;
+        sw1_usb_out(out01, 12u);
+        assert(last_usb_id == 0x21u && last_usb_buf[12] == 0x81u && last_usb_buf[13] == 0x01u &&
+               last_usb_buf[14] == 0x03u && last_usb_buf[15] == 0x00u);
+        /* NFC/IR MCU config: subcmd 0x21 -> ACK 0xa0, data 01 00 ff 00 03 00 05 01 */
+        out01[10] = 0x21u; out01[11] = 0x21u;
+        sw1_usb_out(out01, 12u);
+        {
+            const uint8_t want[10] = { 0xa0, 0x21, 0x01, 0x00, 0xff, 0x00, 0x03, 0x00, 0x05, 0x01 };
+            assert(memcmp(&last_usb_buf[12], want, 10u) == 0 && last_usb_buf[22] == 0x00u);
+        }
         /* Enable IMU (0x40) */
         out01[10] = 0x40u; out01[11] = 1u;
         sw1_usb_out(out01, 12u);

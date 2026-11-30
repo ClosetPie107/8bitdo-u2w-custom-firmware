@@ -165,11 +165,6 @@ static void sw1_fill_common_state(uint8_t out[SW1_BODY_LEN]) {
  * Simulated Switch 1 Pro Controller SPI Flash (Subcommand 0x10)
  * ========================================================================= */
 
-/* Serial "8BD0U2WSW1000001" */
-static const uint8_t kSw1Serial[16] = {
-    '8','B','D','0','U','2','W','S','W','1','0','0','0','0','0','1'
-};
-
 /*
  * Factory IMU cal @ 0x6020..0x6037 (24B):
  *   Accel origin (0,0,0), Accel coeff (0x4000,0x4000,0x4000 -> +/-8g @ 4096 LSB/g)
@@ -215,8 +210,9 @@ static const uint8_t kSw1StickParams[18] = {
 };
 
 static uint8_t sw1_sim_spi_byte(uint32_t addr) {
-    if (addr >= 0x6000u && addr < 0x6010u) return kSw1Serial[addr - 0x6000u];
+    /* Serial 0x6000..0x600f reads all 0xff, as on a real Pro and the 8BitDo dongle */
     if (addr == 0x6012u) return 0x03u; /* Pro Controller */
+    if (addr == 0x6013u) return 0xa0u; /* As in the real Pro / 8BitDo dongle SPI */
     if (addr == 0x601bu) return 0x01u; /* SPI colors valid */
     if (addr >= 0x6020u && addr < 0x6038u) return kSw1ImuCal[addr - 0x6020u];
     if (addr >= 0x603du && addr < 0x604fu) return kSw1StickCal[addr - 0x603du];
@@ -313,8 +309,17 @@ static int sw1_send_reply_now(const sw1_pending_rsp_t *r) {
         for (unsigned i = 0; i < 6u; i++) {
             out[18u + i] = mac[5u - i];  /* Big-endian MAC */
         }
-        out[24] = 0x01u;
+        out[24] = 0x03u;                 /* Real Pro / 8BitDo dongle: 03 01 */
         out[25] = 0x01u;                 /* Colors stored in SPI flash */
+    } else if (r->subcmd == 0x01u) {     /* Bluetooth manual pairing (console sends arg 04 over USB) */
+        ack = 0x81u;
+        out[14] = 0x03u;                 /* "Pairing complete", as the 8BitDo dongle replies */
+    } else if (r->subcmd == 0x21u) {     /* Set NFC/IR MCU configuration */
+        static const uint8_t kSw1McuCfgReply[8] = { 0x01, 0x00, 0xff, 0x00, 0x03, 0x00, 0x05, 0x01 };
+        ack = 0xa0u;
+        for (unsigned i = 0; i < 8u; i++) {
+            out[14u + i] = kSw1McuCfgReply[i];
+        }
     } else if (r->subcmd == 0x04u) {     /* Trigger buttons elapsed time */
         ack = 0x83u;
     } else if (r->subcmd == 0x10u) {     /* SPI flash read */

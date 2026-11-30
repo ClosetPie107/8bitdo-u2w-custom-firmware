@@ -568,6 +568,12 @@ void s2_usb_poll_hook(void) {
         stock_usb_poll();
 #ifdef SW1_MODE
     } else if (USB_REGS[3] == USB_MODE_SWITCH) {
+        /* Stock USB init packs EP buffers for its short reports (EP4 @0x50, EP5 @0x70: 32 B
+         * each), so every 64 B Switch IN report overran into EP5 and clobbered pending OUT
+         * subcommands (~30% lost while streaming). EP2/3/6 are unused by the Switch
+         * descriptor: give EP4 IN and EP5 OUT 64 B each at the bottom of USB RAM. */
+        REG8(0x0080012cu) = 0x00u;
+        REG8(0x0080012du) = 0x40u;
         sw1_usb_poll();
 #endif
     } else if (USB_REGS[1] == 2u) {
