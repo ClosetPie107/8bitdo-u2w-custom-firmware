@@ -63,6 +63,8 @@ Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimat
   ```
   Then reconnect the controller and restart Steam.
 
+  **xpadneo:** some gaming distros (e.g. Nobara) ship the third-party `xpadneo` driver. With it, non-Steam games may see shifted buttons in all Xbox modes, because xpadneo recognizes Microsoft descriptors by their exact byte layout. Steam is unaffected (it reads the raw reports directly). Use Stock 8BitDo mode, or the kernel's `hid-microsoft` driver instead of xpadneo. *(Based on xpadneo's source; not hardware-tested.)*
+
 - **4 Universal Bluetooth device slots (saved in flash across power cycles):**
   - Each D-pad direction (**Up**, **Down**, **Left**, **Right**) is an independent device slot with its own **BLE mode**, **MAC address**, and **pairing bond** (including isolated Switch 2 bonds so you can even pair multiple Switch 2 consoles).
   - **Factory defaults:** `Up` = Stock 8BitDo, `Down` = Stock 8BitDo, `Left` = Xbox, `Right` = Switch 2.
