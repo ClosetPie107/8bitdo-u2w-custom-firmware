@@ -243,7 +243,7 @@ def main() -> int:
         (160 if args.usb_trace else 32) if args.variant == "switch2" else 8)
     ld_cmd += ["--defsym", f"wired_usb_ram_reserve={usb_reserve}"]
     # Series HID map RAM buffer (198 B, rounded) below the wired state; the stack starts below it.
-    ld_cmd += ["--defsym", f"elite_hidmap_reserve={208 if args.xbox_modern else 200 if args.xbox_series else 0}"]
+    ld_cmd += ["--defsym", f"elite_hidmap_reserve={220 if args.xbox_modern else 200 if args.xbox_series else 0}"]
     for name, addr in STOCK_SYMS.items():
         ld_cmd += ["--defsym", f"{name}={addr:#x}"]
     ld_cmd += objs + ["-o", str(elf)]
