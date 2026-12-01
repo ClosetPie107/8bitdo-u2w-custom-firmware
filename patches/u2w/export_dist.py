@@ -3,7 +3,7 @@
 
 Runs build.py twice (Elite default build and --xbox-series), keeps the
 sections both builds share once, and stores the differing sections per choice
-under "options" -> "xbox". tools/flash.py picks one with --xbox series|elite
+under "options" -> "xbox". tools/flash.py picks one with --xbox series|elite|elite-modern
 (default series). Both choices are replayed onto stock and checked against the
 images build.py produced.
 """
@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from u2w_boot import apply_patch_file, load_stock_image, sha256  # noqa: E402
 
-CHOICES = {"series": ["--xbox-series"], "elite": []}
+CHOICES = {"series": ["--xbox-series"], "elite": [], "elite-modern": ["--xbox-modern"]}
 DEFAULT = "series"
 
 
