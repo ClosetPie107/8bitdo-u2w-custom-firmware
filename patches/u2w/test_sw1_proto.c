@@ -1,7 +1,7 @@
 /*
  * Host unit tests for Switch 1 Pro Controller (057e:2009) BLE HOGP GATT table,
  * advertising data, subcommand handling (0x02/0x03/0x10/0x30/0x31/0x40/0x48/0x50),
- * 4-slot reply FIFO retry, 0x3F simple HID, 0x30 full state + IMU frames,
+ * 16-slot reply FIFO retry, 0x3F simple HID, 0x30 full state + IMU frames,
  * Switch 1 HD rumble decoding, CSA #2 / PHY resolver, and flash slot persistence.
  */
 
@@ -23,10 +23,15 @@ static uint8_t  last_usb_buf[64];
 static uint32_t last_usb_len;
 static int      usb_calls;
 static int      usb_busy_count;
+static int      usb_tx_locked;
+static int      usb_auto_lock;
 static uint32_t mock_tick;
 
 int host_usb_send(const uint8_t *p, uint32_t len, uint8_t report_id) {
     assert(len == SW1_USB_BODY_LEN);
+    if (usb_tx_locked) {
+        return 0; /* EP4 HW busy until host IN token */
+    }
     if (usb_busy_count > 0) {
         usb_busy_count--;
         return 0; /* EP4 busy */
@@ -35,6 +40,9 @@ int host_usb_send(const uint8_t *p, uint32_t len, uint8_t report_id) {
     last_usb_len = len;
     memcpy(last_usb_buf, p, len);
     usb_calls++;
+    if (usb_auto_lock) {
+        usb_tx_locked = 1;
+    }
     return 1;
 }
 
@@ -547,6 +555,33 @@ int main(void) {
         out01[10] = 0x40u; out01[11] = 1u;
         sw1_usb_out(out01, 12u);
         assert(g_s2_test_state.imu_enabled == 1u);
+
+        /* Burst of 12 pipelined SPI flash reads while EP4 is busy preserves strict FIFO order */
+        static const uint16_t kBurstAddrs[12] = {
+            0x6000u, 0x6012u, 0x601bu, 0x6020u, 0x603du, 0x6050u,
+            0x6080u, 0x6086u, 0x6098u, 0x8010u, 0x603du, 0x6020u,
+        };
+        usb_tx_locked = 1;
+        for (unsigned i = 0; i < 12u; i++) {
+            out01[10] = 0x10u;
+            out01[11] = (uint8_t)(kBurstAddrs[i] & 0xffu);
+            out01[12] = (uint8_t)(kBurstAddrs[i] >> 8);
+            out01[13] = 0u; out01[14] = 0u; out01[15] = 18u;
+            sw1_usb_out(out01, 16u);
+        }
+        assert(g_s2_test_state.q_count == 12u);
+        usb_auto_lock = 1;
+        for (unsigned i = 0; i < 12u; i++) {
+            int before = usb_calls;
+            usb_tx_locked = 0;
+            sw1_usb_poll();
+            assert(usb_calls == before + 1 && last_usb_id == 0x21u && last_usb_buf[13] == 0x10u);
+            uint16_t got = (uint16_t)last_usb_buf[14] | ((uint16_t)last_usb_buf[15] << 8);
+            assert(got == kBurstAddrs[i]);
+        }
+        usb_auto_lock = 0;
+        usb_tx_locked = 0;
+        assert(g_s2_test_state.q_count == 0u);
     }
     {
         /* Paced 0x30: at most one report per 8 ms (125 ticks of 1024 sys-ticks) */

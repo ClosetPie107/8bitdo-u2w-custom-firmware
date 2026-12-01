@@ -324,18 +324,18 @@ static int sw1_send_reply_now(const sw1_pending_rsp_t *r) {
         ack = 0x83u;
     } else if (r->subcmd == 0x10u) {     /* SPI flash read */
         ack = 0x90u;
-        uint8_t rlen = r->rlen > 29u ? 29u : r->rlen;
+        uint8_t rlen = r->param > 29u ? 29u : r->param;
         out[14] = (uint8_t)(r->addr & 0xffu);
         out[15] = (uint8_t)((r->addr >> 8) & 0xffu);
-        out[16] = (uint8_t)((r->addr >> 16) & 0xffu);
-        out[17] = (uint8_t)((r->addr >> 24) & 0xffu);
+        out[16] = 0u;
+        out[17] = 0u;
         out[18] = rlen;
         for (uint8_t i = 0; i < rlen; i++) {
-            out[19u + i] = sw1_sim_spi_byte(r->addr + i);
+            out[19u + i] = sw1_sim_spi_byte((uint32_t)r->addr + i);
         }
     } else if (r->subcmd == 0x31u) {     /* Get player lights */
         ack = 0xb0u;
-        out[14] = r->arg0;
+        out[14] = r->param;
     } else if (r->subcmd == 0x50u) {     /* Get regulated voltage */
         ack = 0xd0u;
         out[14] = 0x18u; out[15] = 0x06u; /* 1560 -> ~3.9 V */
@@ -351,12 +351,11 @@ static int sw1_send_reply_now(const sw1_pending_rsp_t *r) {
 void sw1_flush_pending_replies(void) {
     s2_state_t *s = S2_STATE;
     while (s->q_count > 0u) {
-        sw1_pending_rsp_t *r = &s->pending_q[s->q_head & 3u];
+        sw1_pending_rsp_t *r = &s->pending_q[s->q_head & SW1_PENDING_Q_MASK];
         if (sw1_send_reply_now(r) != 0) {
             break;
         }
-        r->used = 0u;
-        s->q_head = (uint8_t)((s->q_head + 1u) & 3u);
+        s->q_head = (uint8_t)((s->q_head + 1u) & SW1_PENDING_Q_MASK);
         s->q_count--;
     }
 }
@@ -366,35 +365,36 @@ static void sw1_dispatch_reply(const sw1_pending_rsp_t *r) {
     if (s->q_count > 0u) {
         sw1_flush_pending_replies();
     }
-    if (s->q_count == 0u && sw1_send_reply_now(r) == 0) {
+    if (s->q_count == 0u && s->usb_pend81 == 0u && sw1_send_reply_now(r) == 0) {
         return;
     }
-    if (s->q_count >= 4u) {
+    if (s->q_count >= SW1_PENDING_Q_CAP) {
         return; /* Ring full: preserve earlier pending replies */
     }
-    s->pending_q[s->q_tail & 3u] = *r;
-    s->pending_q[s->q_tail & 3u].used = 1u;
-    s->q_tail = (uint8_t)((s->q_tail + 1u) & 3u);
+    s->pending_q[s->q_tail & SW1_PENDING_Q_MASK] = *r;
+    s->q_tail = (uint8_t)((s->q_tail + 1u) & SW1_PENDING_Q_MASK);
     s->q_count++;
 }
 
 static void sw1_handle_subcmd(uint8_t subcmd, const uint8_t *args, uint16_t arg_len) {
     s2_state_t *s = S2_STATE;
-    sw1_pending_rsp_t rsp = { 0u, subcmd, 0u, 0u, 1u };
+    sw1_pending_rsp_t rsp = { 0u, subcmd, 0u };
 
     if (subcmd == 0x03u && arg_len >= 1u) { /* Set input report mode */
         s->input_mode = args[0];
         s->has_last_simple = 0u;
     } else if (subcmd == 0x10u && arg_len >= 5u) { /* SPI flash read */
-        rsp.addr = (uint32_t)args[0]
-                 | ((uint32_t)args[1] << 8)
-                 | ((uint32_t)args[2] << 16)
-                 | ((uint32_t)args[3] << 24);
-        rsp.rlen = args[4] > 29u ? 29u : args[4];
+        uint32_t addr = (uint32_t)args[0]
+                      | ((uint32_t)args[1] << 8)
+                      | ((uint32_t)args[2] << 16)
+                      | ((uint32_t)args[3] << 24);
+        /* Reads >= 64 KiB are outside Switch 1 cal flash; 0xFFFF ensures 0xFF readback. */
+        rsp.addr = addr > 0xffffu ? 0xffffu : (uint16_t)addr;
+        rsp.param = args[4] > 29u ? 29u : args[4];
     } else if (subcmd == 0x30u && arg_len >= 1u) { /* Set player lights */
         s->player_lights = args[0];
     } else if (subcmd == 0x31u) { /* Get player lights */
-        rsp.arg0 = s->player_lights;
+        rsp.param = s->player_lights;
     } else if (subcmd == 0x40u && arg_len >= 1u) { /* Enable IMU */
         s->imu_enabled = args[0] ? 1u : 0u;
     } else if (subcmd == 0x48u && arg_len >= 1u) { /* Enable vibration */
@@ -613,9 +613,6 @@ static void sw1_reset_session_state(s2_state_t *s) {
     s->q_tail = 0u;
     s->q_count = 0u;
     s->has_last_simple = 0u;
-    for (unsigned i = 0; i < 4u; i++) {
-        s->pending_q[i].used = 0u;
-    }
 }
 
 void sw1_on_ble_connect(void) {
@@ -710,6 +707,9 @@ void sw1_usb_poll(void) {
     }
     if (s->q_count > 0u) {
         sw1_flush_pending_replies();
+        if (s->q_count > 0u) {
+            return;
+        }
     }
     uint16_t now = (uint16_t)(CALL_SYSTEM_TICK() >> 10);
     if ((uint16_t)(now - s->usb_last_tick) >= SW1_USB_REPORT_TICKS &&
