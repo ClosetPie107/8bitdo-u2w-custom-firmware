@@ -21,7 +21,7 @@ extern void stock_copy_bytes(void *dst, const void *src, unsigned len);
 #define elite_copy(dst, src, len) stock_copy_bytes((dst), (src), (len))
 extern void stock_fill_bytes(void *dst, unsigned value, unsigned len);
 #define elite_fill(dst, v, len) stock_fill_bytes((dst), (v), (len))
-/* Raw button word; bit 27 is the physical Square (Turbo) button (as in s2_proto.c). */
+/* Raw button word; bit 27 is the physical Square (Map) button (as in s2_proto.c). */
 #define ELITE_RAW_BUTTONS (*(const volatile uint32_t *)0x00845fe8u)
 #endif
 
@@ -61,7 +61,7 @@ void elite_pack_report(uint8_t out[ELITE_REPORT_SIZE], const uint8_t stock[33]) 
             | (((extra & 1u) | ((buttons & 32u) >> 4)) << 2);
 }
 #elif defined(ELITE_SERIES)
-    out[15] = (uint8_t)((ELITE_RAW_BUTTONS >> 27) & 1u); /* Square (Turbo) -> Share */
+    out[15] = (uint8_t)((ELITE_RAW_BUTTONS >> 27) & 1u); /* Square (Map) -> Share */
 }
 #else
     for (unsigned i = 15u; i < ELITE_REPORT_SIZE; ++i) out[i] = 0u;

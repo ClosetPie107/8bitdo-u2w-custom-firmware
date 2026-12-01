@@ -34,7 +34,7 @@ Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimat
   - **6-axis IMU / gyro & accelerometer** (Switch 2 native 40-byte `0x09` motion packing + fixed-point quaternion integration)
   - **Vibration / rumble:** both in-game streaming HD Rumble 2 (handle `0x0012`) and system UI vibration presets (`0x0A/02` connect buzz, vibration toggle, Search for Controllers)
   - **Rear paddles mapped to GL / GR** (Nintendo Pro Controller 2 grip buttons)
-  - **Square (Turbo) button mapped to Capture** (screenshots / video clips on Switch 2)
+  - **Square (Map) button mapped to Capture** (screenshots / video clips on Switch 2)
   - **Battery level reporting** and stock front profile LED behavior
 - **Wired USB Nintendo Switch modes (details under **Wired USB** below):**
   - **Switch 2 build:** wired **Pro Controller 2** (`057e:2069`) with pairing over the cable, HD rumble and 6-axis motion; the wired bond carries over to Bluetooth
@@ -43,15 +43,17 @@ Unofficial open-source Telink TLSR8258 firmware patches for the **8BitDo Ultimat
 - **Linux / Steam Input Bluetooth PnP ID fix:**
   - Fixes stock v1.10's invalid BLE PnP ID Vendor Source byte (`0x12` → `0x02`) so Linux BlueZ properly exposes `2dc8:6012`, allowing Steam's `udev` rules (`60-steam-input.rules`) to grant `hidraw` access for native Steam Input gyro and all 4 extra buttons (`L4`, `R4`, `PL`, `PR`) over Bluetooth
 - **Xbox BLE mode (`8BitDo Ultimate 2 Xbox`), chosen when flashing with `--xbox`:**
-  - **`--xbox series` (default): Xbox Series X|S (`045e:0b13`).** Native **XInput on Windows** over Bluetooth (Xbox app / Game Pass and other XInput-only games, no dongle needed), with rumble and battery level. Also recognized as an Xbox controller by macOS/iOS, Linux and Steam. Its report has no paddle or motion fields, so assign the rear paddles to other buttons with the controller's **Map** button. Descriptor based on [Mystfit/ESP32-BLE-CompositeHID](https://github.com/Mystfit/ESP32-BLE-CompositeHID).
-  - **`--xbox elite`: Xbox Elite Series 2 (`045e:0b05`)** with the [8bitdo-ultimate-toolkit](https://github.com/craigmdennis/8bitdo-ultimate-toolkit/blob/u2w-xbox-rumble/u2w_xbox/README.md) report format. Exposes **rumble** (Apple Core Haptics quadratic and SDL linear scaling), **battery level** and **all 4 independent paddles (`P1`–`P4`)** to apps using Apple's GameController framework and to Steam/SDL (verified on macOS/tvOS, iPadOS 15 and Linux Steam), and keeps live 6-axis IMU bytes in the 39-byte raw HID report tail (`bytes 23–34`) for raw-HID-aware apps. On Windows this identity is a generic HID gamepad (no XInput).
+  - **`--xbox series` (default, broadest compatibility): Xbox Series X|S (`045e:0b13`).** Native **XInput on Windows** over Bluetooth (Xbox app / Game Pass and other XInput-only games, no dongle needed), with rumble and battery level, and a standard Xbox controller on macOS/iOS/iPadOS, Linux and Steam without extra setup. The **Square (Map)** button is the Xbox **Share** button (Game Bar / Steam screenshots). Its report has no paddle or motion fields, so assign the rear paddles to other buttons with the controller's paddle mapping (hold a paddle + a button, then press Square). Descriptor based on [Mystfit/ESP32-BLE-CompositeHID](https://github.com/Mystfit/ESP32-BLE-CompositeHID).
+  - **`--xbox elite-modern`: Xbox Elite Series 2, BLE firmware 5.13+ (`045e:0b22`)**, for **Windows and Linux** with separate paddles. Native **XInput on Windows** (all buttons, rumble) like `series`, and on Linux Steam shows **all 4 independent paddles (`P1`–`P4`)** and rumble through Steam's own `udev` rules, no extra rule needed. Its report map declares the same fields as the genuine controller (sticks, `Brake`/`Accelerator` triggers, sparse buttons, profile byte, paddle nibble). XInput itself has no paddle buttons, so on Windows the paddles can only reach apps that read the raw HID report (Steam on Windows is untested); assign them with the paddle mapping for other games. Buttons, sticks, triggers and rumble verified on Windows; paddles and rumble verified in Linux Steam.
+  - **`--xbox elite`: Xbox Elite Series 2, older BLE firmware (`045e:0b05`)**, for **macOS/iOS/iPadOS/tvOS and Linux** with separate paddles, using the [8bitdo-ultimate-toolkit](https://github.com/craigmdennis/8bitdo-ultimate-toolkit/blob/u2w-xbox-rumble/u2w_xbox/README.md) report format. Exposes **rumble** (Apple Core Haptics quadratic and SDL linear scaling), **battery level** and **all 4 independent paddles (`P1`–`P4`)** to apps using Apple's GameController framework and to Steam/SDL (verified on macOS/tvOS, iPadOS 15 and Linux Steam with the `udev` rule below), and keeps live 6-axis IMU bytes in the 39-byte raw HID report tail (`bytes 23–34`) for raw-HID-aware apps. On Windows this identity is a generic HID gamepad (no XInput); use `elite-modern` there.
+  - Holding a rear paddle and pressing **Square** clears that paddle's mapping (stock 8BitDo behavior), so avoid pressing Share / Capture while holding a paddle.
 - **Which Bluetooth mode to use:**
 
   | Host | Recommended | Notes |
   | --- | --- | --- |
-  | Windows | Xbox mode, default `--xbox series` | Native XInput (Xbox app / Game Pass games), rumble. For Steam games, Stock 8BitDo mode also works and adds gyro and the 4 extra buttons (it is not XInput, so non-Steam games won't see it as an Xbox controller). |
-  | Linux / Steam Deck | Stock 8BitDo mode, or Xbox mode with `--xbox elite` for separate paddles | Stock mode: Steam Input gets gyro and all 4 extra buttons (see the PnP ID fix above). `--xbox elite`: Steam/SDL show the paddles as P1–P4 once they may read the raw HID device; install [`tools/udev/61-u2w-xbox-elite.rules`](tools/udev/61-u2w-xbox-elite.rules) (Steam's own rules only cover the real Elite 2's `045e:0b22`), see below. The default `--xbox series` identity also works (`hid-microsoft`, rumble, Steam) but has no paddle fields; assign the paddles with the **Map** button. |
-  | macOS / iOS / iPadOS / tvOS | Xbox mode, `--xbox elite` | Separate paddles P1–P4 and rumble via GameController. With the default identity it is a standard Xbox controller (no paddles). On iPadOS 15 the paddles work in apps (verified with Steam Link) but are not listed in Settings → Game Controller, because iPadOS 15 marks them non-remappable. For Steam games on macOS, Stock 8BitDo mode should also work (untested). |
+  | Windows | Xbox mode, default `--xbox series` | Native XInput (Xbox app / Game Pass games), rumble, Share. `--xbox elite-modern` is also native XInput and adds the paddles for raw-HID apps such as Steam. For Steam games, Stock 8BitDo mode also works and adds gyro and the 4 extra buttons (it is not XInput, so non-Steam games won't see it as an Xbox controller). |
+  | Linux / Steam Deck | Stock 8BitDo mode, or Xbox mode (`--xbox elite-modern` for separate paddles) | Stock mode: Steam Input gets gyro and all 4 extra buttons (see the PnP ID fix above). `--xbox elite-modern`: Steam shows the paddles as P1–P4 with Steam's own `udev` rules. `--xbox elite` also shows P1–P4 once Steam may read the raw HID device; install [`tools/udev/61-u2w-xbox-elite.rules`](tools/udev/61-u2w-xbox-elite.rules) for it (Steam's rules only cover the real Elite 2's `045e:0b22`), see below. The default `--xbox series` works too (`hid-microsoft`, rumble, Steam) but has no paddle fields. |
+  | macOS / iOS / iPadOS / tvOS | Xbox mode, `--xbox elite` for separate paddles | Separate paddles P1–P4 and rumble via GameController. With the default `series` identity it is a standard Xbox controller (no paddles). On iPadOS 15 the paddles work in apps (verified with Steam Link) but are not listed in Settings → Game Controller, because iPadOS 15 marks them non-remappable. `elite-modern` is untested on Apple platforms. For Steam games on macOS, Stock 8BitDo mode should also work (untested). |
   | Switch 2 | Switch 2 mode | |
 
   Linux paddle access for `--xbox elite`:
@@ -123,10 +125,11 @@ This will:
 
 ### 3. Flash the Controller
 ```bash
-python3 tools/flash.py --execute                 # Xbox BLE mode as Xbox Series X|S (Windows XInput)
-python3 tools/flash.py --xbox elite --execute    # Xbox BLE mode as Xbox Elite Series 2 (separate paddles)
+python3 tools/flash.py --execute                        # Xbox BLE mode as Xbox Series X|S (default, broadest compatibility)
+python3 tools/flash.py --xbox elite-modern --execute    # Xbox Elite Series 2 (0b22): Windows XInput + Linux Steam paddles
+python3 tools/flash.py --xbox elite --execute           # Xbox Elite Series 2 (0b05): Apple paddles + Linux Steam (udev rule)
 ```
-The flasher prints which `--xbox` choice it applied; see **Xbox BLE mode** under Features. To switch later, flash again with the other choice and re-pair the Xbox slot (Windows caches the controller's identity, so remove the old pairing first).
+The flasher prints which `--xbox` choice it applied; see **Xbox BLE mode** under Features. To switch later, flash again with the other choice and re-pair the Xbox slot (Windows and Linux cache the controller's identity and report map, so remove the old pairing first). On Linux the first connection after pairing can show up as `0000:0000` with generic axes; turn the controller off and on once.
 Wait ~15–25 seconds until you see `SUCCESS: ... sector(s) flashed and verified`. Header sector `0x5000` is always programmed last, and every sector is read back and verified immediately after writing.
 
 ### 4. Power-Cycle & Pair
@@ -134,7 +137,7 @@ Wait ~15–25 seconds until you see `SUCCESS: ... sector(s) flashed and verified
 2. Hold **Home** to power off if needed, then pick a slot:
    - **Switch 2:** power on with **Home + Right** (or **Home + Y**), open **Controllers → Change Grip/Order** on Switch 2, and hold **Pair** until it pairs. *(If upgrading from an older version without universal slots, a one-time Switch 2 re-pair is needed because Switch 2 now uses its own slot MAC.)*
    - **PC / Steam Deck (Stock 8BitDo):** power on with **Home + Up** or **Home + Down** (or **Home + B**), then hold **Pair**.
-   - **Xbox BLE (`--xbox series` or `--xbox elite`):** power on with **Home + Left** (or **Home + X**), then hold **Pair** (`8BitDo Ultimate 2 Xbox`).
+   - **Xbox BLE (any `--xbox` choice):** power on with **Home + Left** (or **Home + X**), then hold **Pair** (`8BitDo Ultimate 2 Xbox`).
 3. Once paired, pressing **Home** reconnects to the last-used slot (and wakes Switch 2), or **Home + D-pad** switches directly to any saved slot.
 
 ## Upgrading or Restoring Stock v1.10
@@ -167,12 +170,16 @@ cc -std=gnu99 -Wall -Wextra -Werror -DHOST_TEST \
 cc -std=gnu99 -Wall -Wextra -Werror -DHOST_TEST \
     patches/u2w/elite.c patches/u2w/test_elite.c -o /tmp/test_elite
 /tmp/test_elite
+for xbox in "-DELITE_SERIES" "-DELITE_SERIES -DELITE_MODERN"; do
+  cc -std=gnu99 -Wall -Wextra -Werror -DHOST_TEST $xbox \
+      patches/u2w/elite.c patches/u2w/test_elite_xbox.c -o /tmp/test_elite_xbox && /tmp/test_elite_xbox
+done
 python3 patches/u2w/test_csa2.py
 
-# Build a patched image (Xbox Elite identity by default; add --xbox-series for Xbox Series X|S)
+# Build a patched image (Xbox Elite 0b05 identity by default; add --xbox-series for Series X|S or --xbox-modern for Elite 0b22)
 python3 patches/u2w/build.py --base backups/u2w-stock-v1.10.image.bin --variant switch2
 
-# Regenerate dist/ with both --xbox choices (builds both, replays and verifies each)
+# Regenerate dist/ with all --xbox choices (builds each, replays and verifies each)
 python3 patches/u2w/export_dist.py --base backups/u2w-stock-v1.10.image.bin \
     --variant switch2 --out dist/u2w-v1.10-switch2.patch.json
 

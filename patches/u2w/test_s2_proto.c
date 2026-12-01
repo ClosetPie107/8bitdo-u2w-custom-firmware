@@ -371,7 +371,7 @@ int main(void) {
     mock_btn = 0u;
     mock_raw_btn = 1u << 27;
     s2_send_input_report();
-    assert(last_noti_buf[4] == 0x02u); /* Square (Turbo, raw bit 27) sends Capture. */
+    assert(last_noti_buf[4] == 0x02u); /* Square (Map, raw bit 27) sends Capture. */
     mock_raw_btn = 0u;
     s2_send_input_report();
     assert(last_noti_buf[4] == 0x00u);

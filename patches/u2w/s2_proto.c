@@ -1598,7 +1598,7 @@ int s2_send_input_report(void) {
     }
     if ((trig >> 8) > 0x4du)   rep[2] |= 0x20u; /* Analog ZR */
     if ((trig & 0xffu) > 0x4du) rep[3] |= 0x20u; /* Analog ZL */
-    if (raw_btn & (1u << 27))  rep[4] |= 0x02u; /* Physical Square (Turbo) -> Capture */
+    if (raw_btn & (1u << 27))  rep[4] |= 0x02u; /* Physical Square (Map) -> Capture */
 
     /* Sticks (H3: X=byte 1 inv, Y=byte 3 inv for Switch up=+Y) */
     pack_stick_word(&rep[5], ls);

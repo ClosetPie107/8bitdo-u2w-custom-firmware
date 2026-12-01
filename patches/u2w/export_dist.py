@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Build the public dist/ patch for one variant with both Xbox BLE identities.
+"""Build the public dist/ patch for one variant with all Xbox BLE identities.
 
-Runs build.py twice (Elite default build and --xbox-series), keeps the
-sections both builds share once, and stores the differing sections per choice
-under "options" -> "xbox". tools/flash.py picks one with --xbox series|elite|elite-modern
-(default series). Both choices are replayed onto stock and checked against the
-images build.py produced.
+Runs build.py once per --xbox choice (Elite 0b05 default build, --xbox-series
+and --xbox-modern), keeps the sections all builds share once, and stores the
+differing sections per choice under "options" -> "xbox". tools/flash.py picks
+one with --xbox series|elite|elite-modern (default series). Every choice is
+replayed onto stock and checked against the image build.py produced.
 """
 from __future__ import annotations
 

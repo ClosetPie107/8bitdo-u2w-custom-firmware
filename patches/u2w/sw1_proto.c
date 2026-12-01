@@ -154,7 +154,7 @@ static void sw1_fill_common_state(uint8_t out[SW1_BODY_LEN]) {
     }
     if ((trig >> 8) > 0x4du)   out[2] |= 0x80u; /* Analog ZR */
     if ((trig & 0xffu) > 0x4du) out[4] |= 0x80u; /* Analog ZL */
-    if (raw_btn & (1u << 27))  out[3] |= 0x20u; /* Physical Square (Turbo) -> Capture */
+    if (raw_btn & (1u << 27))  out[3] |= 0x20u; /* Physical Square (Map) -> Capture */
 
     sw1_pack_stick12(&out[5], ls);
     sw1_pack_stick12(&out[8], rs);

@@ -369,7 +369,7 @@ int main(void) {
     mock_btn = (1u << 12) | (1u << 4) | (1u << 5);
     sw1_send_input_report();
     assert(last_noti_buf[2] == (0x08u | 0x01u | 0x02u));
-    /* Turbo raw button bit 27 -> Capture */
+    /* Square (Map) raw button bit 27 -> Capture */
     mock_btn = 0u;
     mock_raw_btn = 1u << 27;
     sw1_send_input_report();
