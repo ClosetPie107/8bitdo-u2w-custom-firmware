@@ -110,6 +110,7 @@ const uint8_t stock_hid_pnp[7] = {0x12, 1, 2, 3, 4, 5, 6};
 const uint8_t stock_hid_name[26] = "Stock name";
 
 volatile uint8_t g_elite_test_mode_latch, g_elite_test_output_report_ref;
+volatile uint32_t g_elite_test_raw_buttons;
 uint8_t elite_map_ram[113], elite_pnp_ram[7], elite_name_ram[26];
 static uint8_t ref_map_ram[113], ref_pnp_ram[7], ref_name_ram[26];
 static uint8_t ref_output_report_ref;
