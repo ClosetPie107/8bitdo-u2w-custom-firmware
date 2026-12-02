@@ -10,12 +10,13 @@
  * occupy this area when stock Bluetooth is selected.
  */
 #ifdef SW1_MODE
+#define SW1_PENDING_Q_CAP  16u
+#define SW1_PENDING_Q_MASK (SW1_PENDING_Q_CAP - 1u)
+
 typedef struct {
-    uint32_t addr;
+    uint16_t addr;            /* SPI flash offset (0x0000..0xFFFF) for subcmd 0x10 */
     uint8_t  subcmd;
-    uint8_t  rlen;
-    uint8_t  arg0;
-    uint8_t  used;
+    uint8_t  param;           /* rlen for 0x10 SPI read; arg0 for 0x31 get lights */
 } sw1_pending_rsp_t;
 
 typedef struct {
@@ -44,7 +45,7 @@ typedef struct {
     uint8_t usb_stream;       /* Wired USB: 1 = stream 0x30 reports (after 0x80 0x04) */
     uint8_t usb_pend81;       /* Wired USB: 0x80 command whose 0x81 reply is awaiting EP4 */
     uint16_t usb_last_tick;   /* Wired USB: (REG_SYSTEM_TICK >> 10) of the last 0x30 report */
-    sw1_pending_rsp_t pending_q[4]; /* Back-to-back subcommand reply FIFO */
+    sw1_pending_rsp_t pending_q[SW1_PENDING_Q_CAP]; /* Back-to-back subcommand reply FIFO */
 } s2_state_t;
 
 #define S2_STATE_BYTES sizeof(s2_state_t)

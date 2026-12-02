@@ -567,6 +567,24 @@ static void s2_usb_check_vbus(void) {
     s2_wired_set_mode(mode);
 }
 
+#ifdef SW1_MODE
+static void s2_usb_ep_bufs(void) {
+    /* Stock USB init packs EP4 @0x50 and EP5 @0x70 (32 B each), so 64 B Switch IN reports
+     * overrun into EP5. Give EP4 IN and EP5 OUT 64 B each at the bottom of USB RAM. */
+    if (USB_REGS[3] == USB_MODE_SWITCH) {
+        REG8(0x0080012cu) = 0x00u;
+        REG8(0x0080012du) = 0x40u;
+    }
+}
+#endif
+
+static void s2_usb_reinit(void) {
+    stock_usb_init();
+#ifdef SW1_MODE
+    s2_usb_ep_bufs();
+#endif
+}
+
 /* From the VBUS hook (every 100 ms): deferred record save (a sector erase stalls the CPU, so wait
  * until enumeration is over) and the probe's disconnect / re-enumerate steps. */
 static void s2_wired_service(void) {
@@ -592,7 +610,7 @@ static void s2_wired_service(void) {
             w->state = 1u;                              /* give up: stay XInput */
         }
         s2_wired_set_mode(next);
-        stock_usb_init();                               /* EP setup, pull-up on, state reset */
+        s2_usb_reinit();                                /* EP setup, pull-up on, state reset */
         w->t0 = S2_WM_TICK();
     }
 }
@@ -604,7 +622,7 @@ void s2_usb_init_hook(void) {
     S2_WM->state = 0u;
     S2_WM->save = 0u;
     s2_usb_check_vbus();
-    stock_usb_init();
+    s2_usb_reinit();
 }
 
 /* Hooked at 0xd9c2 (replaces `tjl 0x10e14`): sample B on raw VBUS attach before
@@ -639,12 +657,7 @@ void s2_usb_poll_hook(void) {
         stock_usb_poll();
 #ifdef SW1_MODE
     } else if (USB_REGS[3] == USB_MODE_SWITCH) {
-        /* Stock USB init packs EP buffers for its short reports (EP4 @0x50, EP5 @0x70: 32 B
-         * each), so every 64 B Switch IN report overran into EP5 and clobbered pending OUT
-         * subcommands (~30% lost while streaming). EP2/3/6 are unused by the Switch
-         * descriptor: give EP4 IN and EP5 OUT 64 B each at the bottom of USB RAM. */
-        REG8(0x0080012cu) = 0x00u;
-        REG8(0x0080012du) = 0x40u;
+        s2_usb_ep_bufs();
         sw1_usb_poll();
 #else
     } else if (USB_REGS[3] == USB_MODE_SWITCH) {
@@ -675,11 +688,11 @@ int s2_dinput_notify_hook(uint32_t conn, uint32_t handle, const uint8_t *value, 
 void s2_usb_out_hook(const uint8_t *buf, uint32_t len) {
     if (len >= 2u) S2_WM->confirmed = 1u; /* host data: XInput LED/rumble, Switch 0x80/0x01 */
 #ifdef SW1_MODE
-    stock_usb_out(buf, len);
     if (USB_REGS[3] == USB_MODE_SWITCH) {
         sw1_usb_out(buf, len);
         return;
     }
+    stock_usb_out(buf, len);
 #else
     /* Pro 2: keep the console's rumble reports away from stock_usb_out, which also feeds
      * every EP5 packet to the 8BitDo vendor-command parser (0x11fd8). */
