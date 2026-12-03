@@ -45,7 +45,12 @@ from u2w_boot import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_PATCH = ROOT / "dist" / "u2w-v1.10-switch2.patch.json"
+DIST_PATCHES = {
+    "switch2": ROOT / "dist" / "u2w-v1.10-switch2.patch.json",
+    "switch1": ROOT / "dist" / "u2w-v1.10-switch1.patch.json",
+}
+DEFAULT_VARIANT = "switch2"
+DEFAULT_PATCH = DIST_PATCHES[DEFAULT_VARIANT]
 DEFAULT_BACKUP = ROOT / "backups" / "u2w-stock-v1.10.image.bin"
 
 
@@ -54,10 +59,15 @@ def main() -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument(
+        "--variant",
+        choices=tuple(DIST_PATCHES),
+        help="Switch mode variant: switch2 = Switch 2 Pro Controller BLE & wired (default), "
+        "switch1 = Switch 1 Pro Controller BLE HOGP & wired",
+    )
+    ap.add_argument(
         "--patch",
         type=Path,
-        default=DEFAULT_PATCH,
-        help=f"path to u2w-telink-patch-v1 JSON file (default: {DEFAULT_PATCH.relative_to(ROOT)})",
+        help=f"path to a custom u2w-telink-patch-v1 JSON file (overrides --variant; default: {DEFAULT_PATCH.relative_to(ROOT)})",
     )
     ap.add_argument(
         "--base",
@@ -82,11 +92,11 @@ def main() -> int:
     )
     ap.add_argument(
         "--xbox",
-        choices=("series", "elite", "elite-modern"),
+        choices=("series", "elite", "elite-legacy"),
         help="Xbox BLE mode identity: series = Xbox Series X|S (default, broadest compatibility; "
-        "Windows XInput, Square = Share), elite-modern = Xbox Elite Series 2 0b22 (Windows XInput, "
-        "separate paddles in Linux Steam), elite = Xbox Elite Series 2 0b05 (separate paddles on "
-        "macOS/iOS and Linux Steam with tools/udev rule)",
+        "Windows XInput, Square = Share), elite = Xbox Elite Series 2 0b22 (Windows XInput, "
+        "separate paddles in Windows/Linux Steam), elite-legacy = Xbox Elite Series 2 0b05 "
+        "(separate paddles on macOS/iOS/tvOS and Linux Steam with tools/udev rule)",
     )
     ap.add_argument("--path", help="select a specific hidraw path")
     ap.add_argument(
@@ -103,10 +113,17 @@ def main() -> int:
 
     if args.restore and args.image:
         sys.exit("cannot combine --restore and --image")
+    if args.variant and args.patch:
+        sys.exit("cannot combine --variant and --patch")
+    if (args.restore or args.image) and (args.variant or args.patch or args.xbox):
+        sys.exit("cannot combine --restore/--image with --variant, --patch, or --xbox")
     if args.image and not args.base:
         sys.exit("--image requires --base (stock v1.10 .dat or backup .bin) for safety checks")
     if args.recover_unknown and not (args.base or args.restore):
         sys.exit("--recover-unknown requires --base or --restore")
+
+    variant = args.variant or DEFAULT_VARIANT
+    patch_path = args.patch if args.patch is not None else DIST_PATCHES[variant]
 
     stock: bytes | None = None
     if args.restore:
@@ -196,9 +213,14 @@ def main() -> int:
             print(f"mode: FLASH custom image {args.image}")
         else:
             opts = {"xbox": args.xbox} if args.xbox else None
-            target = apply_patch_file(stock, args.patch, opts)
-            print(f"mode: PATCH & FLASH using {args.patch}")
-            for name, (default, choices) in patch_options(args.patch).items():
+            target = apply_patch_file(stock, patch_path, opts)
+            print(f"mode: PATCH & FLASH using {patch_path}")
+            if args.patch is None:
+                print(
+                    f"option --variant: {variant} "
+                    f"(choices: {', '.join(DIST_PATCHES)}; default {DEFAULT_VARIANT})"
+                )
+            for name, (default, choices) in patch_options(patch_path).items():
                 chosen = (opts or {}).get(name, default)
                 print(f"option --{name}: {chosen} (choices: {', '.join(choices)}; default {default})")
 

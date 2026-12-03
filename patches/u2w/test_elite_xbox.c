@@ -1,4 +1,4 @@
-/* Host tests for the --xbox series and --xbox elite-modern builds of elite.c.
+/* Host tests for the --xbox series and --xbox elite (0b22) builds of elite.c.
  *
  * cc -std=gnu99 -Wall -Wextra -Werror -DHOST_TEST -DELITE_SERIES \
  *     patches/u2w/elite.c patches/u2w/test_elite_xbox.c -o /tmp/test_elite_series
@@ -10,7 +10,7 @@
 #include <string.h>
 
 #ifndef ELITE_SERIES
-#error "build with -DELITE_SERIES (and -DELITE_MODERN for elite-modern)"
+#error "build with -DELITE_SERIES (and -DELITE_MODERN for elite 0b22)"
 #endif
 
 #ifdef ELITE_MODERN

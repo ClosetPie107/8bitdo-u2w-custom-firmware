@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Build the public dist/ patch for one variant with all Xbox BLE identities.
 
-Runs build.py once per --xbox choice (Elite 0b05 default build, --xbox-series
-and --xbox-modern), keeps the sections all builds share once, and stores the
-differing sections per choice under "options" -> "xbox". tools/flash.py picks
-one with --xbox series|elite|elite-modern (default series). Every choice is
-replayed onto stock and checked against the image build.py produced.
+Runs build.py once per --xbox choice (--xbox-series, --xbox-modern for Elite
+0b22, and default build for Elite 0b05), keeps the sections all builds share
+once, and stores the differing sections per choice under "options" -> "xbox".
+tools/flash.py picks one with --xbox series|elite|elite-legacy (default series).
+Every choice is replayed onto stock and checked against the image build.py
+produced.
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from u2w_boot import apply_patch_file, load_stock_image, sha256  # noqa: E402
 
-CHOICES = {"series": ["--xbox-series"], "elite": [], "elite-modern": ["--xbox-modern"]}
+CHOICES = {"series": ["--xbox-series"], "elite": ["--xbox-modern"], "elite-legacy": []}
 DEFAULT = "series"
 
 
