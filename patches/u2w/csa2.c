@@ -111,7 +111,7 @@ extern uint8_t stock_profile_led_slot(void);
 #endif
 
 extern const uint8_t s2_scan_rsp[16];
-extern const uint8_t elite_adv_data[30];
+extern const uint8_t elite_adv_data[28];
 extern const uint8_t elite_scan_rsp[28];
 
 #define REG_CSA2_EN       (*(volatile uint8_t  *)0x00844969u)

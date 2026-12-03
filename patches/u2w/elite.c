@@ -132,15 +132,15 @@ extern uint8_t elite_name_ram[26];
 
 /* Keep the stock appearance and advertised services. The scan response and
  * the GAP Device Name return the same full name. */
-__attribute__((section(".elite_fixed"))) const uint8_t elite_adv_data[30] = {
-    16, 0x08, '8','B','i','t','D','o',' ','U','2','W',' ','X','b','o','x',
+__attribute__((section(".elite_fixed"))) const uint8_t elite_adv_data[28] = {
+    14, 0x08, 'X','b','o','x',' ','W','i','r','e','l','e','s','s',
     2, 0x01, 0x06,               /* General Discoverable, LE only */
     3, 0x19, 0xc4, 0x03,         /* Gamepad appearance */
     5, 0x02, 0x12, 0x18, 0x0f, 0x18, /* HID and Battery services */
 };
 /* The scan response sends only the AD field. Its zero padding fills the
  * 26-byte GAP characteristic shared with stock mode. */
-__attribute__((section(".elite_fixed"))) const uint8_t elite_scan_rsp[28] = "\x17\x09" "8BitDo Ultimate 2 Xbox";
+__attribute__((section(".elite_fixed"))) const uint8_t elite_scan_rsp[28] = "\x19\x09" "Xbox Wireless Controller";
 
 /* Keep the stock ATT map length. A 16-bit Usage Page and four balanced
  * Push/Pop pairs bring the Elite map to 113 bytes with explicit Logical Min

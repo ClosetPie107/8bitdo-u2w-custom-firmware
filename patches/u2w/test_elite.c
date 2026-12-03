@@ -115,7 +115,7 @@ uint8_t elite_map_ram[113], elite_pnp_ram[7], elite_name_ram[26];
 static uint8_t ref_map_ram[113], ref_pnp_ram[7], ref_name_ram[26];
 static uint8_t ref_output_report_ref;
 
-static const uint8_t ref_scan_rsp[28] = "\x17\x09" "8BitDo Ultimate 2 Xbox";
+static const uint8_t ref_scan_rsp[28] = "\x19\x09" "Xbox Wireless Controller";
 
 /* Keep the stock ATT map length. A 16-bit Usage Page and four balanced
  * Push/Pop pairs bring the Elite map to 113 bytes with explicit Logical Min

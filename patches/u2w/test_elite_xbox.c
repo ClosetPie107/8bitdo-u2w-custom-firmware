@@ -90,7 +90,7 @@ static void test_map(void) {
     elite_gatt_init();
     assert(g_elite_test_output_report_ref == 3u);
     assert(memcmp(elite_pnp_ram, expected_pnp, sizeof(expected_pnp)) == 0);
-    assert(memcmp(elite_name_ram, "8BitDo Ultimate 2 Xbox", 22) == 0);
+    assert(memcmp(elite_name_ram, "Xbox Wireless Controller", 25) == 0);
     struct map_info info = parse_map(elite_hidmap_ram, MAP_LEN);
     assert(info.in1_bits == REPORT_SIZE * 8u);
     assert(info.out3_bits == 64u);
