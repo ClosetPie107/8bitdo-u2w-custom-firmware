@@ -89,6 +89,8 @@ extern int  stock_bond_count(void);
 extern int  stock_gatt_exchange_mtu(uint16_t conn_h, uint16_t mtu);
 extern int  stock_conn_param_update(uint16_t min, uint16_t max, uint16_t latency, uint16_t timeout);
 extern void stock_batt_notify(void);
+extern uint8_t stock_get_battery_pct(void);
+extern volatile uint8_t stock_battery_level;
 extern void stock_start_pairing(void);
 extern int  stock_input_report(void);
 extern void stock_ble_app_loop(void);
@@ -446,6 +448,14 @@ void s2_batt_notify_hook(void) {
 #ifdef SW1_MODE
     else sw1_notify_battery();
 #endif
+}
+
+/* Stock and Xbox BLE share the readable Battery Level characteristic (0x2A19).
+ * The stock notifier sends a fresh sample without updating that value. */
+uint8_t s2_refresh_stock_battery_level(void) {
+    uint8_t pct = stock_get_battery_pct();
+    stock_battery_level = pct;
+    return pct;
 }
 
 int s2_input_report_hook(void) {

@@ -80,6 +80,7 @@ PATCH_SECTIONS: list[tuple[str, int, int]] = [
     (".hook_usb_vbus", 0x0D9C2, 4),
     (".hook_24g_init", 0x0D9EC, 4),
     (".hook_start_pairing", 0x0E174, 4),
+    (".hook_batt_refresh", 0x0E1D0, 4),
     (".hook_elite_notify", 0x0E460, 4),
     (".hook_pair_mac_inc", 0x0FAB0, 4),
     (".hook_usb_out", 0x13B0E, 4),

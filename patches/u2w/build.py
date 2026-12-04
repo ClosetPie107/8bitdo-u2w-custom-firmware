@@ -27,7 +27,7 @@ from u2w_boot import (  # noqa: E402
 
 RELOCATED_SECTIONS = {".hook_profile_leds": 0x07D4, ".elite_stack_top": 0x00D4}
 
-ELITE_HOOK_STOCK = {
+STOCK_HOOK_BYTES = {
     ".elite_stack_top": "00 80 84 00",
     ".hook_usb_init": "03 90 89 9c",
     ".hook_usb_poll": "03 90 8a 9c",
@@ -44,6 +44,7 @@ ELITE_HOOK_STOCK = {
     ".hook_usb_setup_data": "ff 97 1b 9f",
     ".hook_usb_ep6_rx": "fd 97 57 98",
     ".hook_usb_ep6_vendor": "fe 97 3e 9a",
+    ".hook_batt_refresh": "ff 97 a8 9e",  # tjl 0xdf24 at 0xe1d0
     ".elite_name_ptr": "68 b4 01 00",
     ".elite_pnp_ptr": "4c b5 01 00",
     ".elite_rumble_ptr": "35 d5 00 00",
@@ -74,6 +75,7 @@ STOCK_SYMS = {
     "stock_bond_count": 0x1A018,
     "stock_conn_param_update": 0x18CAC,
     "stock_batt_notify": 0x0E1CC,
+    "stock_battery_level": 0x00845A04,  # Stock ATT handle 0x002C value
     "stock_start_pairing": 0x0FC0C,
     "stock_noop": 0x0FCE0,
     "stock_input_report": 0x0E248,
@@ -282,8 +284,8 @@ def main() -> int:
         img_off = flash_addr - APP_START
         if sec in (".cave", ".cave_elite", ".cave_tail") and any(b != 0 for b in buf[img_off : img_off + len(blob)]):
             raise RuntimeError(f"cave at {flash_addr:#x} is not all zeros in stock!")
-        if sec in ELITE_HOOK_STOCK:
-            expected = bytes.fromhex(ELITE_HOOK_STOCK[sec])
+        if sec in STOCK_HOOK_BYTES:
+            expected = bytes.fromhex(STOCK_HOOK_BYTES[sec])
             if len(blob) != len(expected) or buf[img_off : img_off + len(expected)] != expected:
                 raise RuntimeError(f"stock bytes differ at {sec} ({flash_addr:#x})")
         buf[img_off : img_off + len(blob)] = blob

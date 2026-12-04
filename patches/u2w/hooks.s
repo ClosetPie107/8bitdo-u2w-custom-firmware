@@ -64,6 +64,9 @@ _hook_disconn:
 _hook_batt_notify:
     tjl     s2_batt_notify_hook
 
+    .section .hook_batt_refresh, "ax"
+    tjl     s2_refresh_stock_battery_level
+
     .section .hook_input_report, "ax"
     .global _hook_input_report
 _hook_input_report:

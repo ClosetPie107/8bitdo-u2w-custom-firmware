@@ -89,6 +89,9 @@ SECTIONS
     . = 0x0000e174;
     .hook_start_pairing : { *(.hook_start_pairing) }
 
+    /* Battery percentage call inside the stock BLE notifier (0xe1cc). */
+    .hook_batt_refresh 0x0000e1d0 : { *(.hook_batt_refresh) }
+
     .hook_elite_notify 0x0000e460 : { *(.hook_elite_notify) }
 
     /* Suppress global Pair MAC increment at 0xfab0 (replaced by per-slot mac_gen). */
