@@ -58,9 +58,11 @@ RDESC_34B = bytes.fromhex(
 # Tuple: (section_name, flash_addr, min_len, max_len, expected_stock_hex_or_None)
 PATCH_SECTIONS: list[tuple[str, int, int, int, str | None]] = [
     (".rdesc_len", ADDR_RDESC_LEN_INSN, 2, 2, "6031"),
+    (".hook_dinput_out", 0x1E02354, 4, 4, "ffea21fb"),
     (".hook_usb_tx", 0x1E02384, 4, 4, "7c04c4ff"),
     (".hook_pack", 0x1E06AE6, 4, 4, "bfeaacf6"),
     (".hook_send", 0x1E06AF0, 4, 4, "bfeaa9dc"),
+    (".hook_link_ev", 0x1E0A3EC, 4, 4, "bfeabdb1"),
     (".hook_hk_a1", 0x1E0A652, 4, 4, "bfea8ab0"),
     (".hook_hk_a2", 0x1E0A794, 4, 4, "bfeae9af"),
     (".rdesc", ADDR_DINPUT_RDESC, 145, 145, None),

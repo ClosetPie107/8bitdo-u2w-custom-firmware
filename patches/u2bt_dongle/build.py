@@ -22,9 +22,11 @@ import u2bt_patch as up  # noqa: E402
 import u2bt_repack as rp  # noqa: E402
 
 ELF_SECTIONS = [
+    ".hook_dinput_out",
     ".hook_usb_tx",
     ".hook_pack",
     ".hook_send",
+    ".hook_link_ev",
     ".hook_hk_a1",
     ".hook_hk_a2",
     ".cave_dinput",

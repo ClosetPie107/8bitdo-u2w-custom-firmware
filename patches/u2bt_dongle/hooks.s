@@ -17,3 +17,9 @@
 
 .section .hook_usb_tx, "ax"
     goto fix_usb_g_intr_write
+
+.section .hook_dinput_out, "ax"
+    goto dinput_out_hook
+
+.section .hook_link_ev, "ax"
+    call link_event_hook

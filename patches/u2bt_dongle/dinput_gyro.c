@@ -17,6 +17,8 @@
 #define RAD_MODE   (*(volatile uint32_t *)(BASE + 0x108u))
 #define SAV_MODE   (*(volatile uint32_t *)(BASE + 0x114u))
 #define TX_FLAGS   (*(volatile uint8_t  *)(BASE + 0x01au))
+#define RUMBLE_L   (*(volatile uint8_t  *)(BASE + 0x017u))
+#define RUMBLE_R   (*(volatile uint8_t  *)(BASE + 0x018u))
 #define MODE_ACT   (*(volatile uint8_t  *)(BASE + 0x003u))
 #define BATT_BYTE  (*(volatile uint8_t  *)(BASE + 0x3bau))
 #define IMU_PTR    ((const volatile uint8_t *)(BASE + 0x3c4u))
@@ -25,19 +27,27 @@
 /* Unused zeroed BSS gap inside 0x69b0 struct (+0x514..+0x52b) */
 #define HK_COMBO   (*(volatile uint32_t *)(BASE + 0x514u))
 #define HK_COUNT   (*(volatile uint32_t *)(BASE + 0x518u))
+#define RMB_TICKS  (*(volatile uint32_t *)(BASE + 0x51cu))
 
 typedef void (*orig_pack_fn)(uint32_t btn, uint32_t sticks, uint32_t trig, uint8_t *dst);
 typedef void (*usb_send_fn)(uint32_t usb_id, uint8_t *buf, uint32_t len);
 typedef void (*post_key_fn)(uint32_t ev);
 typedef void (*nvm_save_fn)(uint32_t mode);
+typedef void (*set_rumble_fn)(uint32_t left, uint32_t right);
+typedef void (*orig_vendor_out_fn)(uint8_t *payload, uint32_t len);
 
-#define orig_pack  ((orig_pack_fn)0x1e05842u)
-#define usb_send   ((usb_send_fn)0x1e02446u)
-#define post_key   ((post_key_fn)0x1e0076au)
-#define nvm_save   ((nvm_save_fn)0x1e0b13cu)
-#define SEC_PACK   __attribute__((section(".text.pack"), noinline))
-#define SEC_SEND   __attribute__((section(".text.send"), noinline))
-#define SEC_HOTKEY __attribute__((section(".text.hotkey"), noinline))
+#define USB_RX_BUF      ((const volatile uint8_t *)0x14f44u)
+#define orig_pack       ((orig_pack_fn)0x1e05842u)
+#define usb_send        ((usb_send_fn)0x1e02446u)
+#define post_key        ((post_key_fn)0x1e0076au)
+#define nvm_save        ((nvm_save_fn)0x1e0b13cu)
+#define set_rumble      ((set_rumble_fn)0x1e007aau)
+#define orig_vendor_out ((orig_vendor_out_fn)0x1e0199au)
+#define SEC_PACK        __attribute__((section(".text.pack"), noinline))
+#define SEC_SEND        __attribute__((section(".text.send"), noinline))
+#define SEC_HOTKEY      __attribute__((section(".text.hotkey"), noinline))
+#define SEC_OUT         __attribute__((section(".text.out"), noinline))
+#define SEC_LINK        __attribute__((section(".text.link"), noinline))
 #endif
 
 SEC_PACK
@@ -51,6 +61,18 @@ void dinput_pack_hook(uint32_t btn, uint32_t sticks, uint32_t trig, uint8_t *dst
         RAD_MODE = 0u;
         TX_FLAGS |= 0x04u;
         post_key(0x0fu);
+    }
+
+    /* In Switch radio mode (RAD_MODE == 0), the controller times out a single rumble
+     * packet after ~100 ms. Periodically re-arm TX_FLAGS bit 0 (every 4 reports, ~32-50 ms)
+     * while rumble is active (capped at 500 reports without a fresh host packet) so
+     * single-shot D-Input 0x05 rumble stays continuous and matches XInput strength. */
+    if ((RUMBLE_L | RUMBLE_R) != 0u) {
+        uint32_t t = RMB_TICKS + 1u;
+        RMB_TICKS = t;
+        if (t <= 500u && (t & 0x03u) == 0u) {
+            TX_FLAGS |= 0x01u;
+        }
     }
 
     uint8_t hat = 8u;
@@ -151,6 +173,40 @@ void hotkey_hook(uint32_t ev) {
         }
     } else {
         HK_COUNT = 0u;
+    }
+    post_key(ev);
+}
+
+/* Hooked at 0x1e02354 (EP3 OUT tail-jump to 0x1e0199a in 0x1e02336): forward 8BitDo
+ * D-Input Report ID 0x05 rumble packets ([0x05, left, right, ...]) to set_rumble(). */
+SEC_OUT
+void dinput_out_hook(uint8_t *payload, uint32_t len) {
+    if (USB_MODE == 1u && len >= 3u && payload[-1] == 0x05u) {
+        if (!(payload[0] == 0x66u && payload[1] == 0xaau)) {
+            RMB_TICKS = 0u;
+            set_rumble(payload[0], payload[1]);
+            return;
+        }
+    }
+    orig_vendor_out(payload, len);
+}
+
+/* Hooked at 0x1e0a3ec (disconnect & reconnect post_key in 0x1e0a31e): when a user
+ * selected a persistent mode (SAV_MODE != 6), keep ACT_MODE/RAD_MODE/USB_MODE intact
+ * across controller power-off instead of reverting to XInput/Switch on disconnect. */
+SEC_LINK
+void link_event_hook(uint32_t ev) {
+    if (ev == 19u || ev == 21u) {
+        RUMBLE_L = 0u;
+        RUMBLE_R = 0u;
+        RMB_TICKS = 0u;
+        if (SAV_MODE != 6u) {
+            uint32_t mode = SAV_MODE;
+            ACT_MODE = mode;
+            /* D-Input (1) uses Switch radio mode (0) so 6-axis IMU streams immediately on reconnect. */
+            RAD_MODE = (mode == 1u) ? 0u : mode;
+            return;
+        }
     }
     post_key(ev);
 }

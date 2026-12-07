@@ -11,12 +11,16 @@ uint8_t  g_usb_ready;
 uint32_t g_rad_mode;
 uint32_t g_sav_mode;
 uint8_t  g_tx_flags;
+uint8_t  g_rumble_l;
+uint8_t  g_rumble_r;
 uint8_t  g_mode_act;
 uint8_t  g_batt_byte;
 uint8_t  g_imu_bytes[12];
 uint32_t g_rx_btn;
 uint32_t g_hk_combo;
 uint32_t g_hk_count;
+uint32_t g_rmb_ticks;
+uint8_t  g_usb_rx_buf[64];
 
 uint32_t g_ep_busy_mask;
 uint32_t g_t0_tick_2ms;
@@ -38,6 +42,12 @@ static int g_post_key_calls;
 static uint32_t g_post_key_log[16];
 static int g_nvm_save_calls;
 static uint32_t g_nvm_save_last;
+static int g_rumble_calls;
+static uint32_t g_rumble_left;
+static uint32_t g_rumble_right;
+static int g_vendor_out_calls;
+static uint8_t *g_vendor_out_last_ptr;
+static uint32_t g_vendor_out_last_len;
 
 /* Mock TXCSR behavior (per-EP) */
 static uint32_t g_txcsr_val[8];
@@ -56,12 +66,16 @@ static void reset_env(void) {
     g_rad_mode = 0;
     g_sav_mode = 0;
     g_tx_flags = 0;
+    g_rumble_l = 0;
+    g_rumble_r = 0;
     g_mode_act = 0;
     g_batt_byte = 0;
     memset(g_imu_bytes, 0, sizeof(g_imu_bytes));
     g_rx_btn = 0;
     g_hk_combo = 0;
     g_hk_count = 0;
+    g_rmb_ticks = 0;
+    memset(g_usb_rx_buf, 0, sizeof(g_usb_rx_buf));
 
     g_ep_busy_mask = 0;
     g_t0_tick_2ms = 0;
@@ -82,6 +96,12 @@ static void reset_env(void) {
     memset(g_post_key_log, 0, sizeof(g_post_key_log));
     g_nvm_save_calls = 0;
     g_nvm_save_last = 0;
+    g_rumble_calls = 0;
+    g_rumble_left = 0;
+    g_rumble_right = 0;
+    g_vendor_out_calls = 0;
+    g_vendor_out_last_ptr = NULL;
+    g_vendor_out_last_len = 0;
 
     memset(g_txcsr_val, 0, sizeof(g_txcsr_val));
     g_txcsr_reads = 0;
@@ -117,6 +137,21 @@ void post_key(uint32_t ev) {
 void nvm_save(uint32_t mode) {
     g_nvm_save_calls++;
     g_nvm_save_last = mode;
+}
+
+void set_rumble(uint32_t left, uint32_t right) {
+    g_rumble_calls++;
+    g_rumble_left = left;
+    g_rumble_right = right;
+    g_rumble_l = (uint8_t)left;
+    g_rumble_r = (uint8_t)right;
+    g_tx_flags |= 0x01u;
+}
+
+void orig_vendor_out(uint8_t *payload, uint32_t len) {
+    g_vendor_out_calls++;
+    g_vendor_out_last_ptr = payload;
+    g_vendor_out_last_len = len;
 }
 
 uint32_t read_icfg(void) {
@@ -346,9 +381,108 @@ static void test_usb_tx_fix(void) {
     assert(g_ep_busy_mask == 0u);
 }
 
+static void test_dinput_out_hook(void) {
+    /* 1. D-Input Report ID 0x05 [0x05, L, R, ...] forwards to set_rumble() */
+    reset_env();
+    g_usb_mode = 1u;
+    g_usb_rx_buf[0] = 0x05u;
+    g_usb_rx_buf[1] = 0x80u;
+    g_usb_rx_buf[2] = 0x40u;
+    dinput_out_hook(&g_usb_rx_buf[1], 5u);
+    assert(g_rumble_calls == 1 && g_rumble_left == 0x80u && g_rumble_right == 0x40u);
+    assert(g_vendor_out_calls == 0);
+
+    /* Zero rumble stops motors cleanly */
+    g_usb_rx_buf[1] = 0x00u;
+    g_usb_rx_buf[2] = 0x00u;
+    dinput_out_hook(&g_usb_rx_buf[1], 5u);
+    assert(g_rumble_calls == 2 && g_rumble_left == 0u && g_rumble_right == 0u);
+
+    /* 2. 05 66 aa vendor command falls through to orig_vendor_out() */
+    reset_env();
+    g_usb_mode = 1u;
+    g_usb_rx_buf[0] = 0x05u;
+    g_usb_rx_buf[1] = 0x66u;
+    g_usb_rx_buf[2] = 0xaau;
+    dinput_out_hook(&g_usb_rx_buf[1], 64u);
+    assert(g_rumble_calls == 0 && g_vendor_out_calls == 1);
+    assert(g_vendor_out_last_ptr == &g_usb_rx_buf[1] && g_vendor_out_last_len == 64u);
+
+    /* 3. Non-0x05 report or non-D-Input mode falls through to orig_vendor_out() */
+    reset_env();
+    g_usb_mode = 1u;
+    g_usb_rx_buf[0] = 0x81u;
+    g_usb_rx_buf[1] = 0x01u;
+    g_usb_rx_buf[2] = 0x02u;
+    dinput_out_hook(&g_usb_rx_buf[1], 64u);
+    assert(g_rumble_calls == 0 && g_vendor_out_calls == 1);
+
+    /* 4. Active rumble auto-refreshes TX_FLAGS bit 0 every 4 packets up to safety cap */
+    reset_env();
+    g_usb_mode = 1u;
+    g_rumble_l = 0xffu;
+    uint8_t rep[34];
+    for (int i = 1; i <= 4; ++i) {
+        g_tx_flags = 0u;
+        dinput_pack_hook(0, 0, 0, rep);
+        if (i < 4) assert((g_tx_flags & 0x01u) == 0u);
+        else assert((g_tx_flags & 0x01u) != 0u);
+    }
+    g_rmb_ticks = 500u;
+    g_tx_flags = 0u;
+    dinput_pack_hook(0, 0, 0, rep);
+    assert((g_tx_flags & 0x01u) == 0u);
+
+    reset_env();
+    g_usb_mode = 3u;
+    g_usb_rx_buf[0] = 0x05u;
+    g_usb_rx_buf[1] = 0xffu;
+    g_usb_rx_buf[2] = 0xffu;
+    dinput_out_hook(&g_usb_rx_buf[1], 5u);
+    assert(g_rumble_calls == 0 && g_vendor_out_calls == 1);
+}
+
+static void test_link_event_hook(void) {
+    /* 1. Disconnect with SAV_MODE=1 (D-Input) keeps ACT_MODE=1, RAD_MODE=0 (IMU) and suppresses ev 19/21 */
+    reset_env();
+    g_sav_mode = 1u;
+    g_act_mode = 1u;
+    g_rad_mode = 0u; /* IMU streaming mode */
+    link_event_hook(19u);
+    assert(g_post_key_calls == 0);
+    assert(g_act_mode == 1u && g_rad_mode == 0u);
+
+    /* Same if stock tried to reset RAD_MODE=3 and post ev 21 */
+    g_rad_mode = 3u;
+    link_event_hook(21u);
+    assert(g_post_key_calls == 0);
+    assert(g_act_mode == 1u && g_rad_mode == 0u);
+
+    /* Non-D-Input persistent mode (e.g. SAV_MODE=3 XInput) keeps RAD_MODE=SAV_MODE */
+    g_sav_mode = 3u;
+    g_rad_mode = 0u;
+    link_event_hook(19u);
+    assert(g_post_key_calls == 0);
+    assert(g_act_mode == 3u && g_rad_mode == 3u);
+
+    /* 2. Reconnect (ev 15) always forwards to post_key(15) */
+    link_event_hook(15u);
+    assert(g_post_key_calls == 1 && g_post_key_log[0] == 15u);
+
+    /* 3. Default/auto mode (SAV_MODE=6) preserves exact stock disconnect behavior */
+    reset_env();
+    g_sav_mode = 6u;
+    g_rad_mode = 3u;
+    link_event_hook(21u);
+    assert(g_post_key_calls == 1 && g_post_key_log[0] == 21u);
+    assert(g_rad_mode == 3u);
+}
+
 int main(void) {
     test_dinput_pack_and_send();
     test_hotkey_hook();
+    test_dinput_out_hook();
+    test_link_event_hook();
     test_usb_tx_fix();
     puts("PASS: all U2BT dongle C host tests passed.");
     return 0;
