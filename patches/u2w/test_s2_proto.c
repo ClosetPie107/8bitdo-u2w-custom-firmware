@@ -165,6 +165,12 @@ static int32_t test_sext(uint32_t v, unsigned width) {
     return (v & sign) ? (int32_t)(v | ~(sign - 1u)) : (int32_t)v;
 }
 
+static uint32_t test_u32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int32_t test_s16(const uint8_t *p) { return (int16_t)(p[0] | (p[1] << 8)); }
+
 void host_set_rumble(uint8_t left, uint8_t right, uint8_t duration) {
     assert(duration > 0u && duration <= 100u);
     mock_rumble[0] = left;
@@ -225,8 +231,8 @@ int main(void) {
     memset(mock_bond_flash, 0xff, sizeof(mock_bond_flash));
 
     /* 1. The last byte of GATT RAM is reserved for the stock BT latch. */
-    assert(sizeof(s2_state_t) <= 111);
-    printf("PASS: sizeof(s2_state_t) = %zu bytes (<= 111)\n", sizeof(s2_state_t));
+    assert(S2_STATE_BYTES <= 111);
+    printf("PASS: S2_STATE_BYTES = %zu bytes (<= 111)\n", (size_t)S2_STATE_BYTES);
 
     /* 2. Verify GATT handle map & independent CCCDs */
     assert(s2_gatt_table[0].attNum == 0x3b);
@@ -411,6 +417,66 @@ int main(void) {
         assert(dt_wrap >= 4u && dt_wrap <= 5u);
     }
     printf("PASS: 40-byte Switch 2 motion packing, quaternion, and timer rollover verified!\n");
+
+    /* 6c. Common input report 0x05 on 0x000a when only its CCCD is enabled */
+    g_s2_test_state.cccd_pro2[0] = 0u;
+    g_s2_test_state.cccd_common[0] = 0x01u;
+    g_s2_test_state.clock_ms = 0u;
+    mock_btn = (1u << 12) | (1u << 9) | (1u << 6) | (1u << 16) | (1u << 26); /* A Up Right Capture GL */
+    mock_trig = 0x8000u;                                                      /* ZR */
+    mock_bat = 50u;
+    mock_imu[0] = -526; mock_imu[1] = -100; mock_imu[2] = 4120;
+    mock_imu[3] = 200;  mock_imu[4] = -300; mock_imu[5] = 400;
+    mock_sys_tick = 16000u * 1234u + 4000u; /* 1234.25 ms */
+    s2_send_input_report();
+    assert(last_noti_handle == S2_H_COMMON_INPUT && last_noti_len == 63);
+    assert(test_u32(last_noti_buf) == 1234u);
+    assert(test_u32(&last_noti_buf[4]) == 0x02062088u); /* A ZR | Capture | Up Right | GL */
+    assert(last_noti_buf[0x0a] == 0xff && last_noti_buf[0x0b] == 0x0f && last_noti_buf[0x0c] == 0x00);
+    assert(last_noti_buf[0x1f] == 0xa6 && last_noti_buf[0x20] == 0x0e); /* 3750 mV */
+    assert(last_noti_buf[0x29] == 0x01);
+    assert(test_u32(&last_noti_buf[0x2a]) == 1234250u);
+    assert(test_s16(&last_noti_buf[0x30]) == 100 && test_s16(&last_noti_buf[0x32]) == -526 &&
+           test_s16(&last_noti_buf[0x34]) == 4120);
+    assert(test_s16(&last_noti_buf[0x36]) == 300 && test_s16(&last_noti_buf[0x38]) == 200 &&
+           test_s16(&last_noti_buf[0x3a]) == 400);
+    for (unsigned i = 0x08u; i < 0x0au; i++) assert(last_noti_buf[i] == 0u);
+    for (unsigned i = 0x10u; i < 0x1fu; i++) assert(last_noti_buf[i] == 0u);
+    for (unsigned i = 0x21u; i < 0x29u; i++) assert(last_noti_buf[i] == 0u);
+    for (unsigned i = 0x3cu; i < 63u; i++) assert(last_noti_buf[i] == 0u);
+    /* The clock follows the tick: +22.5 ms, then across the 32-bit tick wrap. */
+    mock_sys_tick += 360000u;
+    s2_send_input_report();
+    assert(test_u32(last_noti_buf) == 1256u && test_u32(&last_noti_buf[0x2a]) == 1256750u);
+    g_s2_test_state.clock_ms = 0u;
+    mock_sys_tick = 16000u * 268435u;
+    s2_send_input_report();
+    assert(test_u32(last_noti_buf) == 268435u);
+    mock_sys_tick += 160000u; /* wraps past 2^32 */
+    s2_send_input_report();
+    assert(test_u32(last_noti_buf) == 268445u);
+    /* A full-scale reading is clamped, not wrapped, after the axis negation. */
+    mock_imu[1] = -32768;
+    s2_send_input_report();
+    assert(test_s16(&last_noti_buf[0x30]) == 32767);
+    /* Motion stays zero until the host enables it. */
+    g_s2_test_state.enabled_features = 0u;
+    s2_send_input_report();
+    for (unsigned i = 0x2au; i < 0x3cu; i++) assert(last_noti_buf[i] == 0u);
+    /* With 0x000e also subscribed (the console), only the Pro Controller 2 report is sent. */
+    g_s2_test_state.cccd_pro2[0] = 0x01u;
+    s2_send_input_report();
+    assert(last_noti_handle == S2_H_PRO2_INPUT);
+    /* Neither subscribed: nothing is sent. */
+    g_s2_test_state.cccd_pro2[0] = 0u;
+    g_s2_test_state.cccd_common[0] = 0u;
+    last_noti_len = -1;
+    s2_send_input_report();
+    assert(last_noti_len == -1);
+    g_s2_test_state.cccd_pro2[0] = 0x01u;
+    g_s2_test_state.enabled_features = 0x2f;
+    mock_btn = 0u; mock_trig = 0u; mock_bat = 100u;
+    printf("PASS: Common input report 0x05 (clock, buttons, sticks, battery, motion) verified!\n");
 
     /* Exercise both BLE rumble paths with independent left and right levels. */
     uint8_t rumble_att[9 + 42] = {0};

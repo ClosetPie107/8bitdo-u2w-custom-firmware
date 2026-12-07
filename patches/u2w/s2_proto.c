@@ -218,7 +218,15 @@ static const uint8_t kFlash_013100_tail[12] = {
     0xa6, 0xf2, 0x62, 0xbd, 0xa8, 0x00, 0x08, 0x3d, 0x2f, 0xed, 0x20, 0x41,
 };
 
-static __attribute__((noinline)) uint8_t sim_flash_byte(uint32_t a) {
+#ifdef HOST_TEST
+#define S2_EXT_CODE
+#define S2_EXT_DATA
+#else
+#define S2_EXT_CODE __attribute__((noinline, section(".cave.ext.text")))
+#define S2_EXT_DATA __attribute__((section(".cave.ext.rodata")))
+#endif
+
+S2_EXT_CODE static uint8_t sim_flash_byte(uint32_t a) {
     unsigned off = a - 0x013000u;
     unsigned byte = off & 63u;
     switch (off >> 6) {
@@ -1514,6 +1522,72 @@ static void s2_pack_motion(uint8_t rep[63], unsigned usb) {
 }
 
 /* =========================================================================
+ * 63-byte common input report (0x05 on handle 0x000a)
+ * Every Switch 2 controller has it next to its model's own report; a genuine Pro
+ * Controller 2 streams it when a host subscribes to 0x000a. Layout: ndeadly
+ * hid_reports.md, checked against btle_procon2_motion_0x000A.pcapng:
+ *   0x00 u32 clock in ms, 0x04 u32 buttons, 0x0a/0x0d packed 12-bit sticks,
+ *   0x1f u16 battery mV, 0x29 = 0x01, 0x2a motion: u32 time in us, s16 temperature,
+ *   s16 accel xyz (4096 per g), s16 gyro xyz (2000 dps full scale).
+ * ========================================================================= */
+
+/* 0x05 button bit for each bit of the Pro Controller 2 report's rep[2..4]. */
+static const uint8_t kCommonBtn[21] S2_EXT_DATA = {
+    2u, 3u, 0u, 1u, 6u, 7u, 9u, 10u,       /* B A Y X R ZR Plus RStick */
+    16u, 18u, 19u, 17u, 22u, 23u, 8u, 11u, /* Down Right Left Up L ZL Minus LStick */
+    12u, 13u, 24u, 25u, 14u,               /* Home Capture GR GL C */
+};
+
+static inline __attribute__((always_inline)) void s2_put_u32(uint8_t *dst, uint32_t v) {
+    for (unsigned i = 0; i < 4u; i++) dst[i] = (uint8_t)(v >> (8u * i));
+}
+
+/* rep holds the Pro Controller 2 report's buttons and sticks; send them as the common report. */
+S2_EXT_CODE static int s2_send_common_report(uint8_t rep[63], uint8_t pct) {
+    s2_state_t *s = S2_STATE;
+    uint8_t pro[9];
+    for (unsigned i = 0; i < 9u; i++) pro[i] = rep[2u + i];
+    for (unsigned i = 0; i < 63u; i++) rep[i] = 0u;
+
+    /* clock_ms * 16000 is (mod 2^32) the tick its current ms began, so d is the ticks
+     * since then while reports come at least once per tick wrap (268 s). */
+    uint32_t d = CALL_GET_TICK() - s->clock_ms * 16000u;
+    for (int b = 18; b >= 0; b--) {
+        if (d >= (16000u << b)) {
+            d -= 16000u << b;
+            s->clock_ms += 1u << b;
+        }
+    }
+    s2_put_u32(rep, s->clock_ms);
+
+    uint32_t btn = 0u;
+    for (unsigned i = 0; i < sizeof(kCommonBtn); i++) {
+        if ((pro[i >> 3] >> (i & 7u)) & 1u) btn |= 1u << kCommonBtn[i];
+    }
+    s2_put_u32(&rep[4], btn);
+    for (unsigned i = 0; i < 6u; i++) rep[0x0au + i] = pro[3u + i];
+
+    uint16_t mv = (uint16_t)(3300u + 9u * pct); /* only a percentage is known: 3.3..4.2 V */
+    rep[0x1f] = (uint8_t)mv;
+    rep[0x20] = (uint8_t)(mv >> 8);
+    rep[0x29] = 0x01u;
+
+    if (s->enabled_features & S2_FEATURE_MOTION) {
+        s2_put_u32(&rep[0x2a], s->clock_ms * 1000u + (d >> 4));
+        int16_t ax, ay, az, gx, gy, gz;
+        CALL_GET_IMU(&ax, &ay, &az, &gx, &gy, &gz);
+        /* Same axes as the Pro Controller 2 report; the U2W IMU already has these units. */
+        int32_t m[6] = { -(int32_t)ay, ax, az, -(int32_t)gy, gx, gz };
+        for (unsigned k = 0; k < 6u; k++) {
+            int32_t v = s2_clamp_i32(m[k], -32767, 32767);
+            rep[0x30u + 2u * k] = (uint8_t)v;
+            rep[0x31u + 2u * k] = (uint8_t)(v >> 8);
+        }
+    }
+    return CALL_GATT_NOTIFY(BLS_CONN_HANDLE, S2_H_COMMON_INPUT, rep, 63);
+}
+
+/* =========================================================================
  * 63-byte Pro Controller 2 input report (0x09 on handle 0x000e)
  * ========================================================================= */
 
@@ -1532,7 +1606,10 @@ int s2_send_input_report(void) {
         s2_flush_pending_response();
     }
     uint8_t usb = (uint8_t)S2_USB_ON();
-    if (!usb && (s->cccd_pro2[0] & 0x01u) == 0u) {
+    /* BLE: the Pro Controller 2 report while 0x000e is subscribed (the console),
+     * otherwise the common report while 0x000a is. */
+    uint8_t common = !usb && (s->cccd_pro2[0] & 0x01u) == 0u;
+    if (common && (s->cccd_common[0] & 0x01u) == 0u) {
         return 0;
     }
 #ifndef HOST_TEST
@@ -1603,6 +1680,10 @@ int s2_send_input_report(void) {
     /* Sticks (H3: X=byte 1 inv, Y=byte 3 inv for Switch up=+Y) */
     pack_stick_word(&rep[5], ls);
     pack_stick_word(&rep[8], rs);
+
+    if (common) {
+        return s2_send_common_report(rep, pct);
+    }
 
     /* Feature status byte at 0x0b: 0x30 (or 0x38 if rumble bit 0x20 enabled) */
     rep[0x0b] = (s->enabled_features & S2_FEATURE_RUMBLE) ? 0x38u : 0x30u;

@@ -71,10 +71,14 @@ def main() -> int:
 
     stock = load_stock_image(args.base)
     for c in CHOICES:
-        got = sha256(apply_patch_file(stock, args.out, {"xbox": c}))
+        patched, tail = apply_patch_file(stock, args.out, {"xbox": c})
+        got = sha256(patched)
         assert got == docs[c]["patched_image_sha256"], (c, got)
-        print(f"{args.variant} xbox={c}: {got}")
-    assert sha256(apply_patch_file(stock, args.out)) == docs[DEFAULT]["patched_image_sha256"]
+        assert (sha256(tail) if tail else None) == docs[c].get("patched_tail_sha256"), (c, tail)
+        print(f"{args.variant} xbox={c}: {got}" + (f" (tail {sha256(tail)[:12]}…)" if tail else ""))
+    def_patched, def_tail = apply_patch_file(stock, args.out)
+    assert sha256(def_patched) == docs[DEFAULT]["patched_image_sha256"]
+    assert (sha256(def_tail) if def_tail else None) == docs[DEFAULT].get("patched_tail_sha256")
     print(f"wrote {args.out} (default xbox={DEFAULT}; option sections: "
           f"{sorted(n for n in names if n not in shared_names)})")
     return 0

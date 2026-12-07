@@ -48,6 +48,7 @@ IMAGE_SIZE = 0x23800
 APP_END = APP_START + IMAGE_SIZE
 SECTOR_SIZE = 0x1000
 ERASE_END = (APP_END + SECTOR_SIZE - 1) & -SECTOR_SIZE
+TAIL_SIZE = ERASE_END - APP_END  # erased in stock; optional .cave_ext code/data in last app sector
 METADATA_START = 0x31000
 METADATA_LEN = 0x34
 PENDING_UPDATE_MAGIC = 0xAEB14D6C
@@ -105,6 +106,7 @@ PATCH_SECTIONS: list[tuple[str, int, int]] = [
     (".wired_dinput_desc", 0x1BC8C, 145),
     (".cave_elite", 0x1C75C, 0x300),
     (".cave_tail", 0x286B0, 0x150),
+    (".cave_ext", APP_END, TAIL_SIZE),
 ]
 PATCH_SECTION_MAP: dict[str, tuple[int, int]] = {
     name: (addr, max_len) for name, addr, max_len in PATCH_SECTIONS
@@ -269,8 +271,12 @@ def patch_options(patch_path: Path) -> dict[str, tuple[str, list[str]]]:
 
 def apply_patch_file(
     stock: bytes, patch_path: Path, options: dict[str, str] | None = None
-) -> bytes:
+) -> tuple[bytes, bytes]:
     """Apply a redistribution-safe u2w-telink-patch-v1 JSON file onto stock v1.10.
+
+    Returns (patched_app, tail) where tail is the optional .cave_ext payload
+    (<= TAIL_SIZE bytes) written at APP_END..ERASE_END in the last app sector,
+    or b"" when the patch has no .cave_ext section.
 
     A patch may declare "options": {name: {"default": choice, "choices": {choice:
     {"sections": [...], "patched_image_sha256": ...}}}}. The chosen sections are
@@ -282,6 +288,7 @@ def apply_patch_file(
     if doc.get("base_image_sha256") != sha256(stock):
         raise ValueError("stock image SHA-256 does not match patch base_image_sha256")
     expected = doc.get("patched_image_sha256")
+    expected_tail = doc.get("patched_tail_sha256")
 
     sections = doc.get("sections")
     if not isinstance(sections, list) or not sections:
@@ -299,10 +306,13 @@ def apply_patch_file(
             raise ValueError(f"option {name}: unknown choice {choice!r} (have {sorted(choices)})")
         sections += choices[choice]["sections"]
         expected = choices[choice]["patched_image_sha256"]
+        if "patched_tail_sha256" in choices[choice]:
+            expected_tail = choices[choice]["patched_tail_sha256"]
     if not isinstance(expected, str) or len(expected) != 64:
         raise ValueError("patch file is missing a valid 64-char patched_image_sha256")
 
     buf = bytearray(stock)
+    tail = b""
     seen_names: set[str] = set()
     placed_ranges: list[tuple[int, int, str]] = []
     for sec in sections:
@@ -323,6 +333,10 @@ def apply_patch_file(
         if not blob or len(blob) > max_len:
             raise ValueError(f"section {name} size {len(blob)} outside 1..{max_len}")
 
+        if name == ".cave_ext":
+            tail = blob
+            continue
+
         img_off = flash_addr - APP_START
         img_end = img_off + len(blob)
         if img_off < 0 or img_end > IMAGE_SIZE:
@@ -341,13 +355,26 @@ def apply_patch_file(
         raise ValueError(
             f"patched image SHA-256 {sha256(patched)} != expected {expected}"
         )
-    return patched
+    if tail or expected_tail is not None:
+        if not isinstance(expected_tail, str) or len(expected_tail) != 64:
+            raise ValueError("patch file with .cave_ext is missing a valid 64-char patched_tail_sha256")
+        if not tail:
+            raise ValueError("patch file declares patched_tail_sha256 without a .cave_ext section")
+        if sha256(tail) != expected_tail:
+            raise ValueError(
+                f"patched tail SHA-256 {sha256(tail)} != expected {expected_tail}"
+            )
+    return patched, tail
 
 
-def expected_sector_bytes(image: bytes, addr: int) -> bytes:
+def expected_sector_bytes(image: bytes, addr: int, tail: bytes = b"") -> bytes:
+    """Sector contents after flashing image, then optional tail (<= TAIL_SIZE) at APP_END; rest erased."""
+    if len(tail) > TAIL_SIZE:
+        raise ValueError(f"tail size {len(tail)} > {TAIL_SIZE}")
+    data = image + tail
     off = addr - APP_START
-    prog_len = min(SECTOR_SIZE, APP_END - addr)
-    return image[off : off + prog_len] + ERASED_SECTOR[prog_len:]
+    prog_len = min(SECTOR_SIZE, len(data) - off)
+    return data[off : off + prog_len] + ERASED_SECTOR[prog_len:]
 
 
 def build_boot_packet(
@@ -494,7 +521,7 @@ class BootPad:
         )
 
     def write_chunk(self, addr: int, data: bytes) -> None:
-        if not (APP_START <= addr and addr + len(data) <= APP_END):
+        if not (APP_START <= addr and addr + len(data) <= ERASE_END):
             raise ValueError(
                 f"refusing to write out-of-bounds range [{addr:#010x}, {addr + len(data):#010x})"
             )

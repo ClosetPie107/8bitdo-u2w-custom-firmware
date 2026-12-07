@@ -57,7 +57,7 @@ typedef struct {
     uint8_t sub;
     uint8_t via_vib;
     uint8_t data[5];    /* flash: [rlen, addr0..3]; const: [const_id] */
-} s2_pending_q_t;
+} __attribute__((packed)) s2_pending_q_t; /* 10 B, not padded to 12 by TC32 */
 
 typedef struct {
     /* Pairing scratch is only live during 0x15 handshake; IMU state only when streaming. */
@@ -85,6 +85,7 @@ typedef struct {
     uint8_t cccd_unk2[2];          /* handle 0x0027 */
     uint8_t cccd_aud[2];           /* handle 0x002f */
     uint8_t cccd_svc[2];           /* handle 0x003b */
+    uint32_t clock_ms;             /* common input report clock: ms of the 16 MHz system tick */
     uint8_t have_ltk;              /* S2_BOND_* flags */
     uint8_t flags;                 /* S2_FLAG_* runtime state bits */
     uint8_t pairing_stage;         /* 0->1(addr)->2(key)->3(confirm) */

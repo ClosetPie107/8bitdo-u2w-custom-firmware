@@ -210,7 +210,7 @@ def main() -> int:
     if not args.xbox_series:  # only the Series map is longer than the stock ATT length
         sections = [s for s in sections if s[0] != ".elite_map_len"]
     if args.variant == "switch1":  # .cave_tail holds switch2 constants only
-        sections = [s for s in sections if s[0] != ".cave_tail"]
+        sections = [s for s in sections if s[0] not in (".cave_tail", ".cave_ext")]
     tc32_bin = find_tc32_bin()
 
     build.mkdir(parents=True, exist_ok=True)
@@ -265,6 +265,8 @@ def main() -> int:
             name, addr, size, flags = match.groups()
             if "A" in flags and int(size, 16):
                 alloc_addrs[name] = int(addr, 16)
+    if ".cave_ext" not in alloc_addrs:
+        sections = [s for s in sections if s[0] != ".cave_ext"]
     expected_addrs = {name: RELOCATED_SECTIONS.get(name, addr) for name, addr, _ in sections}
     if alloc_addrs != expected_addrs:
         raise RuntimeError(f"ELF section addresses differ from image layout: {alloc_addrs}")
@@ -274,6 +276,7 @@ def main() -> int:
     stock = load_stock_image(args.base)
     buf = bytearray(stock)
     patch_sections = []
+    tail = b""
 
     for sec, flash_addr, max_len in sections:
         bin_path = build / f"{sec.lstrip('.')}.bin"
@@ -283,6 +286,15 @@ def main() -> int:
             raise RuntimeError(f"section {sec} is empty")
         if len(blob) > max_len:
             raise RuntimeError(f"section {sec} size {len(blob)} > max {max_len}")
+        if sec == ".cave_ext":
+            tail = blob
+            patch_sections.append({
+                "name": sec,
+                "flash_addr": flash_addr,
+                "data_hex": blob.hex(),
+            })
+            print(f"tail    {sec:20s} @ flash {flash_addr:#07x} ({len(blob):4d} bytes)")
+            continue
         img_off = flash_addr - APP_START
         if sec in (".cave", ".cave_elite", ".cave_tail") and any(b != 0 for b in buf[img_off : img_off + len(blob)]):
             raise RuntimeError(f"cave at {flash_addr:#x} is not all zeros in stock!")
@@ -301,6 +313,10 @@ def main() -> int:
     patched = validate_and_fix_image(buf, stock, fix_sums=True)
     out_path = build / f"u2w-1.10-{args.variant}-ble.image.bin"
     out_path.write_bytes(patched)
+    tail_path = out_path.with_name(out_path.name.replace(".image.bin", ".tail.bin"))
+    tail_path.unlink(missing_ok=True)
+    if tail:
+        tail_path.write_bytes(tail)
 
     if args.export_patch:
         args.export_patch.parent.mkdir(parents=True, exist_ok=True)
@@ -310,12 +326,15 @@ def main() -> int:
             "base_version": "1.10",
             "base_image_sha256": sha256(stock),
             "patched_image_sha256": sha256(patched),
+            **({"patched_tail_sha256": sha256(tail)} if tail else {}),
             "sections": patch_sections,
         }
         args.export_patch.write_text(json.dumps(patch_doc, indent=2) + "\n")
         print(f"wrote patch {args.export_patch}")
 
     print(f"wrote {out_path} (SHA-256 {sha256(patched)})")
+    if tail:
+        print(f"wrote {tail_path} (SHA-256 {sha256(tail)})")
     return 0
 
 

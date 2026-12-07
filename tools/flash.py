@@ -31,6 +31,7 @@ from u2w_boot import (
     METADATA_START,
     SECTOR_SIZE,
     STOCK_IMAGE_SHA256,
+    TAIL_SIZE,
     WRITE_CHUNK,
     BootPad,
     apply_patch_file,
@@ -80,6 +81,12 @@ def main() -> int:
         help="flash a pre-built 0x23800 image directly (requires --base for invariant verification)",
     )
     ap.add_argument(
+        "--tail",
+        type=Path,
+        help="with --image: optional .tail.bin (.cave_ext) written to the erased tail "
+        f"[{APP_END:#07x}, {ERASE_END:#07x}) in the last app sector",
+    )
+    ap.add_argument(
         "--restore",
         type=Path,
         help="restore exact stock v1.10 from a saved backup .bin or stock .dat",
@@ -121,6 +128,17 @@ def main() -> int:
         sys.exit("--image requires --base (stock v1.10 .dat or backup .bin) for safety checks")
     if args.recover_unknown and not (args.base or args.restore):
         sys.exit("--recover-unknown requires --base or --restore")
+    if args.tail and not args.image:
+        sys.exit("--tail requires --image")
+    image_tail = b""
+    if args.image and not args.tail:
+        sibling = args.image.with_name(args.image.name.replace(".image.bin", ".tail.bin"))
+        if sibling != args.image and sibling.exists():
+            sys.exit(f"{args.image} has companion {sibling}: pass --tail {sibling}")
+    if args.tail:
+        image_tail = args.tail.read_bytes()
+        if not 1 <= len(image_tail) <= TAIL_SIZE:
+            sys.exit(f"--tail size {len(image_tail)} outside 1..{TAIL_SIZE}")
 
     variant = args.variant or DEFAULT_VARIANT
     patch_path = args.patch if args.patch is not None else DIST_PATCHES[variant]
@@ -163,11 +181,14 @@ def main() -> int:
             APP_START, ERASE_END - APP_START, label="preflight app+tail"
         )
         cur_app = app_and_tail[:IMAGE_SIZE]
-        tail = app_and_tail[IMAGE_SIZE:]
-        if tail != ERASED_SECTOR[: len(tail)]:
-            sys.exit(f"ABORT: non-erased bytes in tail [{APP_END:#07x}, {ERASE_END:#07x})")
-
+        cur_tail = app_and_tail[IMAGE_SIZE:]
         cur_sha = sha256(cur_app)
+        if cur_tail != ERASED_SECTOR[: len(cur_tail)]:
+            # Stock v1.10 leaves the tail erased; only a previous .cave_ext custom flash fills it.
+            if cur_sha == STOCK_IMAGE_SHA256:
+                sys.exit(f"ABORT: non-erased bytes in tail [{APP_END:#07x}, {ERASE_END:#07x})")
+            print(f"device tail [{APP_END:#07x}, {ERASE_END:#07x}) holds .cave_ext data from an earlier custom flash")
+
         print(f"device app SHA-256: {cur_sha}")
 
         if stock is None:
@@ -203,6 +224,7 @@ def main() -> int:
                     )
                 print(f"WARNING: --recover-unknown set; overwriting unrecognized app ({exc})")
 
+        tail = b""
         if args.restore:
             target = stock
             print("mode: RESTORE exact stock U2W v1.10")
@@ -210,10 +232,11 @@ def main() -> int:
             target = validate_and_fix_image(
                 bytearray(args.image.read_bytes()), stock, fix_sums=False
             )
+            tail = image_tail
             print(f"mode: FLASH custom image {args.image}")
         else:
             opts = {"xbox": args.xbox} if args.xbox else None
-            target = apply_patch_file(stock, patch_path, opts)
+            target, tail = apply_patch_file(stock, patch_path, opts)
             print(f"mode: PATCH & FLASH using {patch_path}")
             if args.patch is None:
                 print(
@@ -225,6 +248,9 @@ def main() -> int:
                 print(f"option --{name}: {chosen} (choices: {', '.join(choices)}; default {default})")
 
         print(f"target app SHA-256: {sha256(target)}")
+        if tail:
+            print(f"target tail SHA-256: {sha256(tail)} ({len(tail)} bytes at {APP_END:#07x})")
+        flash_data = target + tail
 
         # Plan changed sectors, leaving header sector 0x5000 until last.
         order = [*range(APP_START + SECTOR_SIZE, ERASE_END, SECTOR_SIZE), APP_START]
@@ -232,7 +258,7 @@ def main() -> int:
         for addr in order:
             off = addr - APP_START
             cur = app_and_tail[off : off + SECTOR_SIZE]
-            exp = expected_sector_bytes(target, addr)
+            exp = expected_sector_bytes(target, addr, tail)
             if cur != exp:
                 planned.append(addr)
 
@@ -247,8 +273,8 @@ def main() -> int:
 
         t0 = time.monotonic()
         for idx, addr in enumerate(planned, 1):
-            exp = expected_sector_bytes(target, addr)
-            prog_len = min(SECTOR_SIZE, APP_END - addr)
+            exp = expected_sector_bytes(target, addr, tail)
+            prog_len = min(SECTOR_SIZE, len(flash_data) - (addr - APP_START))
             print(
                 f"[{idx:2d}/{len(planned)}] sector {addr:#07x}: erasing...",
                 end="",
@@ -259,7 +285,7 @@ def main() -> int:
             print(" programming...", end="", flush=True)
             off = addr - APP_START
             for chunk_off in range(0, prog_len, WRITE_CHUNK):
-                chunk = target[off + chunk_off : off + min(chunk_off + WRITE_CHUNK, prog_len)]
+                chunk = flash_data[off + chunk_off : off + min(chunk_off + WRITE_CHUNK, prog_len)]
                 pad.write_chunk(addr + chunk_off, chunk)
 
             print(" verifying...", end="", flush=True)
@@ -274,8 +300,8 @@ def main() -> int:
         )
         if post_app_tail[:IMAGE_SIZE] != target:
             sys.exit("ABORT: final app readback does not match target image!")
-        if post_app_tail[IMAGE_SIZE:] != ERASED_SECTOR[: ERASE_END - APP_END]:
-            sys.exit("ABORT: final tail readback is not all 0xff!")
+        if post_app_tail[IMAGE_SIZE:] != (tail + ERASED_SECTOR)[:TAIL_SIZE]:
+            sys.exit("ABORT: final tail readback does not match expected .cave_ext / 0xff tail!")
 
         elapsed = time.monotonic() - t0
         print(f"\nSUCCESS: {len(planned)} sector(s) flashed and verified in {elapsed:.1f}s.")
