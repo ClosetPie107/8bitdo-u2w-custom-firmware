@@ -72,6 +72,7 @@ PATCH_SECTIONS: list[tuple[str, int, int]] = [
     (".hook_adv_data", 0x0D5B2, 4),
     (".hook_scan_rsp", 0x0D5BA, 4),
     (".hook_bond_count", 0x0D5BE, 4),
+    (".hook_adv_enable", 0x0D632, 4),
     (".hook_batt_notify", 0x0D6D4, 4),
     (".hook_input_report", 0x0D6DA, 4),
     (".hook_ble_app_loop", 0x0D74C, 4),

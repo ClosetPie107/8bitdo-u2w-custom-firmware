@@ -83,6 +83,7 @@ extern int  stock_smp_init(void);
 extern void stock_ll_reg_ltk_cb(void *cb);
 extern int  stock_ll_set_adv_data(const uint8_t *p, uint8_t len);
 extern void stock_ll_set_scan_rsp(const uint8_t *p, uint8_t len);
+extern int  stock_ll_set_adv_enable(int en);
 extern int  stock_disconn_check(void);
 extern void stock_gatt_init(void);
 extern int  stock_bond_count(void);
@@ -117,6 +118,7 @@ extern const uint8_t elite_adv_data[28];
 extern const uint8_t elite_scan_rsp[28];
 
 #define REG_CSA2_EN       (*(volatile uint8_t  *)0x00844969u)
+#define REG_USB_VBUS      (*(volatile uint8_t  *)0x00800598u)
 #define REG_LL_FEAT_LO    (*(volatile uint32_t *)0x00844a04u)
 #define BLTTCON           ((volatile uint8_t   *)0x00844af0u)
 #define REG_CSA2_CB       (*(volatile uint32_t *)0x00844b78u)
@@ -409,6 +411,15 @@ int s2_bond_count_hook(void) {
 #endif
 }
 
+/* Hooked at 0xd632 (replaces `tjl 0x15768` at end of cold BLE startup):
+ * when cold-booting on USB VBUS, keep BLE advertising off so plugging into a PC
+ * does not broadcast Switch 2 wake-up / BLE reconnect beacons for 100 ms before
+ * stock_usb_vbus_poll shuts BLE down. Unplugging USB later re-enables adv at 0x10e6e. */
+int s2_adv_enable_hook(int en) {
+    if (en && (REG_USB_VBUS & 0x02u)) en = 0;
+    return stock_ll_set_adv_enable(en);
+}
+
 /* Hooked at 0xd48a (replaces `tjl 0x187f0` in connect cb) */
 int s2_connect_mtu_hook(uint16_t conn_h, uint16_t mtu) {
     if (S2_STOCK_BT) return stock_gatt_exchange_mtu(conn_h, mtu);
@@ -529,7 +540,6 @@ void s2_24g_init_hook(void) {
 /* Wired USB D-Input (2dc8:6012) hooks.
  * Hold B while plugging in USB (cold boot or hot-plug) to enumerate as 34-byte
  * D-Input + 6-axis gyro + rumble; latch clears automatically on USB detach. */
-#define REG_USB_VBUS (*(volatile uint8_t *)0x00800598u)
 #define USB_REGS     ((volatile uint8_t *)0x00846518u)
 /* USB_REGS[1] = 0x846519 (state), USB_REGS[3] = 0x84651b (dinput), USB_REGS[12] = 0x846524 (active) */
 

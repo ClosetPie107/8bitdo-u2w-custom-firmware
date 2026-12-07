@@ -64,6 +64,8 @@ SECTIONS
     .hook_scan_rsp : { *(.hook_scan_rsp) }
     . = 0x0000d5be;
     .hook_bond_count : { *(.hook_bond_count) }
+    . = 0x0000d632;
+    .hook_adv_enable : { *(.hook_adv_enable) }
 
     /* BLE main loop hooks (0xd6a0) */
     . = 0x0000d6d4;

@@ -45,6 +45,7 @@ STOCK_HOOK_BYTES = {
     ".hook_usb_ep6_rx": "fd 97 57 98",
     ".hook_usb_ep6_vendor": "fe 97 3e 9a",
     ".hook_batt_refresh": "ff 97 a8 9e",  # tjl 0xdf24 at 0xe1d0
+    ".hook_adv_enable": "08 90 99 98",  # tjl 0x15768 at 0xd632
     ".elite_name_ptr": "68 b4 01 00",
     ".elite_pnp_ptr": "4c b5 01 00",
     ".elite_rumble_ptr": "35 d5 00 00",
@@ -66,6 +67,7 @@ STOCK_SYMS = {
     "stock_ll_reg_ltk_cb": 0x16240,
     "stock_ll_set_adv_data": 0x158B4,
     "stock_ll_set_scan_rsp": 0x15938,
+    "stock_ll_set_adv_enable": 0x15768,
     "stock_gatt_exchange_mtu": 0x187F0,
     "stock_gatt_notify": 0x188D0,
     "stock_ll_ltk_reply": 0x1729C,

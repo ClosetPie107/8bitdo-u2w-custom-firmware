@@ -44,6 +44,11 @@ _hook_scan_rsp:
 _hook_bond_count:
     tjl     s2_bond_count_hook
 
+    .section .hook_adv_enable, "ax"
+    .global _hook_adv_enable
+_hook_adv_enable:
+    tjl     s2_adv_enable_hook
+
     .section .hook_conn_mtu, "ax"
     .global _hook_conn_mtu
 _hook_conn_mtu:
