@@ -15,8 +15,9 @@ Unofficial open-source JieLi BR22 (`pi32v2`) firmware patch for the **8BitDo Ult
 - **34-byte D-Input HID report with 6-axis IMU & all 4 extra buttons:**
   - Replaces stock public v1.03's legacy 15-button, 145-byte D-Input HID descriptor with the 136-byte Ultimate 2 descriptor (`Report ID 0x01`, 34 bytes: hat, sticks, triggers, 24 buttons including `L4`/`R4`/`PL`/`PR`, battery byte, and 12-byte 6-axis gyro/accelerometer).
   - Automatically requests IMU streaming from the controller (`[a1 a5 dd 00]`) when connecting in D-Input mode (at the Ultimate 2 Bluetooth controller firmware's default 100 Hz IMU rate).
-  - Defaults D-Input USB PID to **`2dc8:6012`** so Steam Input and Linux `60-steam-input.rules` immediately recognize it with full gyro and back/bumper paddle support (pass `--pid 0x6011` if you prefer the stock PID).
-- **Runtime mode switching (persisted in receiver NVM across replugs):**
+  - Forwards **D-Input rumble (`Report ID 0x05`)** over 2.4G with automatic keep-alive refresh so Steam Input / SDL vibration holds full strength alongside live 6-axis gyro.
+  - Defaults D-Input USB PID to **`2dc8:6012`** so Steam Input and Linux `60-steam-input.rules` immediately recognize it with full gyro, rumble, and back/bumper paddle support (pass `--pid 0x6011` if you prefer the stock PID).
+- **Runtime mode switching (persisted across controller restarts while the receiver stays plugged in):**
   Hold for ~1.8 seconds while connected over 2.4G:
   - `SELECT + B` → **D-Input Gyro** (`2dc8:6012`)
   - `SELECT + X` → **XInput** (`2dc8:310b` active / `2dc8:3109` idle)
