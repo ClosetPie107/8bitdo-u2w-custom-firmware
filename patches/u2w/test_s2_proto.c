@@ -994,6 +994,17 @@ int main(void) {
         s2_handle_command_bytes(0u, (const uint8_t[8]){ 0x07, 0x91, 0x01, 0x01, 0, 0, 0, 0 }, 8u);
         assert(bulk_calls == before && last_noti_buf[2] == 0x01u && last_noti_buf[4] == 0x10u &&
                last_noti_buf[5] == 0x78u);
+
+        /* Over BLE, 15/02 with transport 0 must not confirm the stored LTK, even with the Pair
+         * window open; otherwise any peer gets AES under the bond key of a block it chose. */
+        g_s2_test_state.have_ltk = S2_BOND_VALID;
+        g_s2_test_state.flags = S2_FLAG_PAIRING_OPEN;
+        s2_handle_command_bytes(0u, c1501, 22u);
+        assert(g_s2_test_state.pairing_stage == 1u);
+        last_noti_len = -1;
+        s2_handle_command_bytes(0u, c1502, 25u);
+        assert(last_noti_len == -1 && g_s2_test_state.pairing_stage == 0u);
+        g_s2_test_state.flags = 0u;
         printf("PASS: Wired Pro Controller 2 descriptors, USB framing, 03/0D init, split flash reply, "
                "retry & paced Report 0x09 + 30-byte motion verified!\n");
     }

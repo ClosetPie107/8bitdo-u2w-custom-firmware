@@ -519,7 +519,8 @@ static void s2_handle_pairing(
     } else if (sub == 0x02u) { /* CONFIRM_LTK */
         /* A console that already holds an LTK for this controller skips 0x04 over USB and
          * confirms its stored key: answer with ours (a mismatch makes it re-key via 0x04). */
-        if (s->pairing_stage == 1u && transport == 0u && (s->have_ltk & S2_BOND_VALID)) {
+        if (s->pairing_stage == 1u && transport == 0u && S2_USB_ON() &&
+            (s->have_ltk & S2_BOND_VALID)) {
             for (int i = 0; i < 16; i++) s->scratch.pair.pending_ltk[i] = s->ltk[i];
             s->pairing_stage = 2u;
         }
