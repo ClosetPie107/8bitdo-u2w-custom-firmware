@@ -18,21 +18,20 @@ Unofficial open-source Yichip `YC3121-L` (ARM Cortex-M0) firmware patch for the 
   - **Rumble** (Report 3 low/high-frequency motor output) and **Windows stability fix** (skips dormant mode 3's `BT_ResetFeatures`/`BT_SetSniff(0, 0)` calls that disabled LMP Sniff and caused Windows to drop the connection after ~10–15 s) in both profiles.
   - **Own Bluetooth address & pairing slot:** uses a per-profile mode-3 BD_ADDR and the mode-3 pairing slot (`0x0107e054`), so pairing a PC, iPad, or Android device in Xbox mode does **not** overwrite your Switch / Switch 2 pairing in slot 0.
   - **Pair button support:** holding **Pair** for ~1–2 s while in Xbox mode reboots cleanly into pairing mode to pair with a different host.
+- **Persistent Bluetooth mode memory:**
+  - Remembers the last-used Bluetooth mode (**Switch** or **Xbox**) across controller power-offs, sleep, and firmware flashes — stored in the unused trailing 2 bytes (`0x0107d09e`) of the stock 160-byte user-settings struct (`0x0107d000`) and flushed only when switching modes via stock's own settings saver (`0x01030f70`). Zero flash writes on normal power-on or reconnect.
 - **Stock Switch / Switch 2 & 2.4G modes unchanged:**
-  - Normal power-on (slider at **Bluetooth**, press **Home**) boots directly into stock Switch mode with Switch 2 reconnect and wake intact.
-  - Slider at **2.4G** is completely untouched.
-- **No extra flash writes:**
-  - Mode selection uses a one-shot RAM token across the stock soft reboot — zero custom flash writes.
+  - Switch / Switch 2 Bluetooth (including Switch 2 wake when Switch was the last-used BT mode) and the **2.4G** slider position are completely untouched.
 
 ## Usage
 
 With the rear slider in the **Bluetooth** position (from off):
 
-- **Switch / Switch 2 mode (default):** Press **Home** to power on.
-- **Xbox mode (`one-s` or `elite`):** Hold **X** (without **Y**) while powering on with **Home** (any **X** press without **Y** during the first 1.5 s after startup switches into Xbox mode).
+- **Wake in last-used Bluetooth mode:** Press **Home** to power on (defaults to **Switch** on first boot; stays in **Xbox** or **Switch** once selected).
+- **Switch to Xbox mode (`one-s` or `elite`):** Hold **X** (without **Y**) while powering on with **Home** (any **X** press without **Y** during the first 1.5 s after startup switches to Xbox and saves it).
   - First time (or to pair a new host): hold **Pair** for ~1–2 s while in Xbox mode, then pair **`Xbox Wireless Controller`** (`045e:02fd` or `045e:0b05`) on your PC, iPad, or Android device. *(Note: enabling the Pair button in mode 3 replaces the stock mode-1 Pair gate, which is unused by the U2BT slider.)*
-  - Subsequent sessions: holding **X** + tapping **Home** automatically reconnects to the last paired Xbox host.
-  - Powering off and waking later with just **Home** returns to Switch mode.
+  - Subsequent sessions: just press **Home** to power on and automatically reconnect to the last paired Xbox host.
+- **Switch back to Switch / Switch 2 mode:** Hold **Y** (without **X**) while powering on with **Home** (during the first 1.5 s after startup). This switches back to Switch mode and saves it, restoring plain-**Home** Switch / Switch 2 wake.
 
 ### Host Compatibility
 

@@ -7,9 +7,15 @@
  * rumble handler. It is never selected. This patch:
  *   - selects mode 3 instead of mode 0 in the Bluetooth slider position while
  *     the Elite flag is set (hooks.S, inside the stock selector 0x0101f230);
- *   - Home + X held at power-on (read in the first 1.5 s of the main loop)
- *     requests Xbox mode; the stock mode-change path reboots into it, carried
- *     by a one-shot RAM token. Any other power-on = Switch. No flash writes;
+ *   - remembers the last-used Bluetooth mode (Switch vs. Xbox) in the unused
+ *     trailing 2 bytes (+0x9e..+0x9f, RAM 0x000250f6, flash 0x0107d09e) of the
+ *     stock 160-byte user-settings struct at 0x0107d000. On mode switch, we
+ *     update that RAM tag and set stock's own dirty flag (0x00020218 = 1) so
+ *     the stock mode-change path (0x01023ce0 -> 0x01030f70) flushes 0x0107d000
+ *     using its own tested erase/write routine before rebooting;
+ *   - Home + X held at power-on (first 1.5 s) selects Xbox and persists it;
+ *     Home + Y held at power-on (first 1.5 s) selects Switch and persists it;
+ *     plain Home boots the remembered Bluetooth mode (Switch on first boot);
  *   - replaces the mode-3 input builder with either the 39-byte Elite Series 2
  *     layout (default: paddles at byte 17/18) or the 17-byte Xbox One S layout
  *     (-DXBOX_ONE_S: 16 data bytes, no paddles).
@@ -51,50 +57,72 @@
 #define B_PR     (1u << 26)
 #define B_R4     (1u << 30)
 
-/* No flash writes: on this chip the stock erase/write helpers used on a new
- * sector (0x0103c000) erased scattered rows of the application instead
- * (see FINDINGS.md). The chord only sets RAM state and lets the stock
- * mode-change path reboot; the next boot consumes a one-shot RAM token. */
-#define STOCK_GPIO_IN   ((int (*)(int, uint32_t))0x0101e249)
-#define SLIDER_AT_BT()  (!STOCK_GPIO_IN(2, 0x200))
+/* Persistent BT mode storage: reuse stock's 160-byte user-settings struct
+ * (RAM 0x00025058..0x000250f7, persisted at flash 0x0107d000..0x0107d09f).
+ * Bytes +0x00..+0x0d hold flags/count/per-mode profile slots; +0x0e..+0x9d
+ * hold 6 x 24-byte entries (144 B); +0x9e..+0x9f (RAM 0x000250f6, flash
+ * 0x0107d09e) are unused trailing padding inside both the 162-byte boot read
+ * (0x01024ba8) and the 160-byte stock flush (0x01030fd2). We never call any
+ * custom flash erase/write on new sectors: setting SETTINGS_DIRTY = 1 lets
+ * stock's own 0x01030f70 flush 0x0107d000 at 0x01023ce0 right before reboot,
+ * and subsequent stock settings saves automatically preserve these 2 bytes. */
+#define STOCK_GPIO_IN      ((int (*)(int, uint32_t))0x0101e249)
+#define STOCK_FLASH_READ   ((int (*)(uint32_t, void *, uint32_t))0x01032a41)
+#define SLIDER_AT_BT()     (!STOCK_GPIO_IN(2, 0x200))
+
+#define BT_MODE_FLASH_WORD 0x0107d09cu                   /* upper 16 bits = 0x0107d09e */
+#define BT_MODE_TAG_RAM    (*(volatile uint16_t *)0x000250f6u)
+#define SETTINGS_DIRTY     (*(volatile uint8_t  *)0x00020218u)
+#define BT_MODE_XBOX_TAG   0xE258u                       /* "X" -> Xbox */
+#define BT_MODE_SW_TAG     0xE253u                       /* "S" -> Switch */
 
 #define CHORD_STATE (*(volatile uint32_t *)0x00029404u)  /* 0 idle, 1 open, 2 done */
 #define CHORD_T0    (*(volatile uint32_t *)0x00029408u)
-#define PENDING     (*(volatile uint32_t *)0x00029410u)  /* survives the soft reboot? */
-#define PEND_MAGIC  0x50453245u                          /* "E2EP" */
+#define PENDING     (*(volatile uint32_t *)0x00029410u)  /* survives soft reboot */
+#define PEND_MAGIC  0x50453245u                          /* "E2EP" -> Xbox */
+#define PEND_SW     0x50533245u                          /* "E2SP" -> Switch */
 #define NOW_TICKS   (*(volatile uint32_t *)0x00020200u)  /* stock tick (0x0101faa0) */
 #define STOCK_MS_TO_TICKS ((uint32_t (*)(uint32_t))0x010301e1)
 #define CHORD_WINDOW_MS 1500u
 #define STOCK_REBOOT_MODE ((void (*)(int))0x0101c069)
 
-/* Preserves Elite mode across stock soft-reboots that should stay in the
+static int read_saved_xbox(void) {
+    uint32_t primask, word = 0;
+    __asm__ volatile("mrs %0, PRIMASK" : "=r"(primask));
+    STOCK_FLASH_READ(BT_MODE_FLASH_WORD, &word, 4u);
+    __asm__ volatile("msr PRIMASK, %0" :: "r"(primask) : "memory");
+    return (word >> 16) == BT_MODE_XBOX_TAG;
+}
+
+/* Preserves Xbox mode across stock soft-reboots that should stay in the
  * current mode (6 s reconnect retries in 0x01028b78 and Pair button in
- * 0x0101c39c). Sleep/power-off does not go through here, so normal power-on
- * still starts in Switch mode. */
+ * 0x0101c39c). */
 void elite_keep_reboot(int mode) {
     if (ELITE_FLAG == ELITE_MAGIC)
         PENDING = PEND_MAGIC;
     STOCK_REBOOT_MODE(mode);
 }
 
-/* Replaces STOCK_SELECT(0) in the boot init (0x0102a5cc). Elite only when
- * the previous run requested it (one-shot token); otherwise Switch. */
+/* Replaces STOCK_SELECT(0) in the boot init (0x0102a5cc). Restores the last
+ * saved Bluetooth mode from 0x0107d09e (or the pending soft-reboot token). */
 int elite_boot_select(int n) {
     uint32_t pend = PENDING;
     PENDING = 0;
     ELITE_FLAG = 0;
     CHORD_STATE = 0;
-    if (pend == PEND_MAGIC && SLIDER_AT_BT())
-        ELITE_FLAG = ELITE_MAGIC;
+    if (SLIDER_AT_BT()) {
+        if (pend == PEND_MAGIC || (pend != PEND_SW && read_saved_xbox()))
+            ELITE_FLAG = ELITE_MAGIC;
+    }
     return STOCK_SELECT(n);
 }
 
 /* Replaces STOCK_SELECT(10) in the main loop (0x01023cb8). During the first
- * 1.5 s after start-up, X held (without Y) with the slider at Bluetooth
- * requests Elite: the flag makes the stock selector report mode 3 and the
- * stock change path reboots; the token carries the request across that reboot.
- * Checking X without requiring Home to still be held avoids missing the chord
- * when Home is released before the 100 ms loop starts. */
+ * 1.5 s after start-up with the slider at Bluetooth:
+ *   - X held (without Y): switch to Xbox and persist in 0x0107d09e;
+ *   - Y held (without X): switch to Switch and persist in 0x0107d09e.
+ * Checking X/Y without requiring Home to still be held avoids missing the
+ * chord when Home is released before the 100 ms loop starts. */
 int elite_tick_select(int n) {
     uint32_t st = CHORD_STATE;
     if (st == 0) {
@@ -102,10 +130,18 @@ int elite_tick_select(int n) {
         CHORD_STATE = st = 1;
     }
     if (st == 1) {
-        if ((BUTTONS & (B_X | B_Y)) == B_X && SLIDER_AT_BT()) {
-            if (ELITE_FLAG != ELITE_MAGIC) {
+        uint32_t xy = BUTTONS & (B_X | B_Y);
+        if (SLIDER_AT_BT() && (xy == B_X || xy == B_Y)) {
+            if (xy == B_X && ELITE_FLAG != ELITE_MAGIC) {
+                BT_MODE_TAG_RAM = BT_MODE_XBOX_TAG;
+                SETTINGS_DIRTY = 1u;
                 PENDING = PEND_MAGIC;
                 ELITE_FLAG = ELITE_MAGIC;
+            } else if (xy == B_Y && ELITE_FLAG == ELITE_MAGIC) {
+                BT_MODE_TAG_RAM = BT_MODE_SW_TAG;
+                SETTINGS_DIRTY = 1u;
+                PENDING = PEND_SW;
+                ELITE_FLAG = 0u;
             }
             CHORD_STATE = 2;
         } else if (NOW_TICKS - CHORD_T0 > STOCK_MS_TO_TICKS(CHORD_WINDOW_MS)) {
