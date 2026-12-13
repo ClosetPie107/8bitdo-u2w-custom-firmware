@@ -48,11 +48,37 @@ def thumb_bl(src: int, dst: int) -> bytes:
     return struct.pack("<HH", hi, lo)
 
 
-def compile_cave(work: Path) -> tuple[bytes, dict[str, int]]:
+PROFILES = {
+    "elite": {
+        "cflags": [],
+        "report1": cp.REPORT1,
+        "pnp_pid": cp.PNP_PID_ELITE,
+        "report_len": 40,   # HIDP 0xa1 + report ID 0x01 + 38 data bytes
+        "report2_ac_home": False,
+    },
+    "one-s": {
+        "cflags": ["-DXBOX_ONE_S"],
+        "report1": cp.REPORT1_ONE_S,
+        "pnp_pid": cp.PNP_PID_ONE_S,
+        "report_len": 18,   # HIDP 0xa1 + report ID 0x01 + 16 data bytes
+        "report2_ac_home": True,
+        "extra_hooks": [
+            # Distinct mode-3 BD_ADDR so switching between elite (0b05) and one-s (02fd)
+            # never collides with cached Windows/macOS/Linux Bluetooth SDP/HID entries:
+            # 0x0101f096: `adds r1, r1, #1` (0x1c49) -> `adds r1, r1, #7` (0x1dc9).
+            (0x0101F096, bytes.fromhex("c91d"), "mode 3 BD_ADDR salt for one-s"),
+        ],
+    },
+}
+DEFAULT_XBOX = "one-s"
+
+
+def compile_cave(work: Path, extra_cflags: list[str] | None = None) -> tuple[bytes, dict[str, int]]:
     objs = []
     for src in ("elite.c", "hooks.S"):
         o = work / (src + ".o")
-        subprocess.run(CC + ["-c", str(SRC / src), "-o", str(o)], check=True)
+        flags = CC + (extra_cflags or [] if src.endswith(".c") else [])
+        subprocess.run(flags + ["-c", str(SRC / src), "-o", str(o)], check=True)
         objs.append(str(o))
     elf = work / "elite.elf"
     subprocess.run(["arm-none-eabi-ld", "-T", str(SRC / "link.ld"), "-o", str(elf), *objs],
@@ -70,29 +96,18 @@ def compile_cave(work: Path) -> tuple[bytes, dict[str, int]]:
     return binf.read_bytes(), syms
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    src_g = ap.add_mutually_exclusive_group(required=True)
-    src_g.add_argument("--fetch", action="store_true",
-                       help="fetch stock public v2.01 from 8BitDo API (cached under backups/)")
-    src_g.add_argument("--base", type=Path, help="local stock type 97 v2.01 .dat")
-    ap.add_argument("--export-patch", type=Path,
-                    help="write redistribution-safe JSON patch (e.g. dist/u2bt-controller-v2.01-elite.patch.json)")
-    ap.add_argument("-o", "--output", type=Path, help="write repacked section-1 .dat")
-    ap.add_argument("--app-out", type=Path, help="also write patched plaintext app")
-    a = ap.parse_args()
-
-    raw = cp.fetch_public_201(cache_path=DEFAULT_CACHE) if a.fetch else cp.load_stock_dat(a.base)
-    stock_app = cp.validate_stock_dat(raw)
+def build_profile(raw: bytes, stock_app: bytes, profile_name: str) -> dict:
+    prof = PROFILES[profile_name]
     app = bytearray(stock_app)
 
     with tempfile.TemporaryDirectory() as td:
-        cave, syms = compile_cave(Path(td))
-    print(f"cave: {len(cave)} bytes at {cp.CAVE:#010x}")
+        cave, syms = compile_cave(Path(td), prof["cflags"])
+    print(f"[{profile_name}] cave: {len(cave)} bytes at {cp.CAVE:#010x}")
     for s in ("elite_bt_mode", "elite_boot_select", "elite_tick_select",
               "elite_keep_reboot", "elite_build", "elite_name"):
         print(f"  {s} = {syms[s]:#010x}")
 
+    rlen = prof["report_len"]
     # Input stock app is already SHA-256 pinned by validate_stock_dat(), so no
     # stock instruction preimages need to be embedded here or in the JSON patch.
     hook_specs = [
@@ -110,24 +125,31 @@ def main() -> int:
          "pair button: enable in mode 3 (replaces unused mode 1)"),
         (0x01027074, thumb_bl(0x01027074, syms["elite_build"]),
          "mode 3 input builder"),
-        (0x010270BC, bytes.fromhex("2822"),
-         "mode 3 report length 17 -> 40"),
+        (0x010270BC, bytes((rlen, 0x22)),
+         f"mode 3 report length 17 -> {rlen}"),
         (0x01028CB6, thumb_bl(0x01028CB6, syms["elite_name"]),
          "mode 3 Bluetooth name"),
+        (0x01028CE4, bytes.fromhex("26e0"),
+         "mode 3: keep stock LMP/Sniff features (skip BT_ResetFeatures + BT_SetSniff(0,0))"),
+        *prof.get("extra_hooks", []),
     ]
 
-    print("patches:")
     for addr, new, what in hook_specs:
         cp.apply_patch_bytes(app, addr, new, what, expected_len=len(new))
-        print(f"  {addr:#010x} {what}")
 
     o = cp.SDP_ADDR - cp.BASE
-    sdp = cp.build_sdp(bytes(stock_app[o:o + cp.SDP_LEN]), cp.REPORT1)
+    sdp = cp.build_sdp(
+        bytes(stock_app[o:o + cp.SDP_LEN]),
+        prof["report1"],
+        pnp_pid=prof["pnp_pid"],
+        report2_ac_home=prof["report2_ac_home"],
+    )
     delta = len(sdp) - cp.SDP_LEN
     cave_padded = cave + b"\xff" * (-len(cave) % 4)
     sdp_addr = cp.CAVE + len(cave_padded)
     cave_full = cave_padded + sdp
-    print(f"  SDP blob: {len(sdp):#x} bytes at {sdp_addr:#010x} (stock {cp.SDP_LEN:#x})")
+    print(f"  SDP blob: {len(sdp):#x} bytes at {sdp_addr:#010x} (stock {cp.SDP_LEN:#x}, "
+          f"PnP PID {prof['pnp_pid'].hex()})")
 
     cp.apply_patch_bytes(
         app, cp.SDP_PTR_LIT, struct.pack("<I", sdp_addr),
@@ -150,42 +172,89 @@ def main() -> int:
 
     patched_app = bytes(app)
     out_dat = rp.build(raw, patched_app)
-    print(f"app {len(patched_app):#x} bytes, sha256 {cp.sha256(patched_app)}")
+    app_sha = cp.sha256(patched_app)
+    print(f"  app {len(patched_app):#x} bytes, sha256 {app_sha}")
+
+    choice_doc = {
+        "pnp_pid": prof["pnp_pid"].hex(),
+        "patched_app_len": len(patched_app),
+        "patched_app_sha256": app_sha,
+        "cave_hex": cave.hex(),
+        "report1_hex": prof["report1"].hex(),
+        **({"report2_ac_home": True} if prof["report2_ac_home"] else {}),
+        "patches": [
+            {
+                "addr": f"{addr:#010x}",
+                "len": len(new),
+                "new_hex": new.hex(),
+                "what": what,
+            }
+            for addr, new, what in hook_specs
+        ],
+    }
+    return {
+        "choice_doc": choice_doc,
+        "patched_app": patched_app,
+        "out_dat": out_dat,
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    src_g = ap.add_mutually_exclusive_group(required=True)
+    src_g.add_argument("--fetch", action="store_true",
+                       help="fetch stock public v2.01 from 8BitDo API (cached under backups/)")
+    src_g.add_argument("--base", type=Path, help="local stock type 97 v2.01 .dat")
+    ap.add_argument("--xbox", choices=tuple(PROFILES), default=DEFAULT_XBOX,
+                    help=f"Xbox Bluetooth Classic profile for -o/--app-out (default: {DEFAULT_XBOX})")
+    ap.add_argument("--export-patch", type=Path,
+                    help="write redistribution-safe JSON patch with all --xbox profiles "
+                         "(e.g. dist/u2bt-controller-v2.01-elite.patch.json)")
+    ap.add_argument("-o", "--output", type=Path, help="write repacked section-1 .dat")
+    ap.add_argument("--app-out", type=Path, help="also write patched plaintext app")
+    a = ap.parse_args()
+
+    raw = cp.fetch_public_201(cache_path=DEFAULT_CACHE) if a.fetch else cp.load_stock_dat(a.base)
+    stock_app = cp.validate_stock_dat(raw)
 
     if a.export_patch:
+        built = {name: build_profile(raw, stock_app, name) for name in PROFILES}
+        def_doc = built[DEFAULT_XBOX]["choice_doc"]
         doc = {
             "format": cp.PATCH_FORMAT,
             "target": "8BitDo Ultimate 2 Bluetooth Controller (type 97, YC3121-L, v2.01)",
             "base_dat_sha256": cp.STOCK_DAT_SHA256,
             "base_app_sha256": cp.STOCK_APP_SHA256,
-            "patched_app_len": len(patched_app),
-            "patched_app_sha256": cp.sha256(patched_app),
             "cave_addr": cp.CAVE,
-            "cave_hex": cave.hex(),
-            "report1_hex": cp.REPORT1.hex(),
-            "patches": [
-                {
-                    "addr": f"{addr:#010x}",
-                    "len": len(new),
-                    "new_hex": new.hex(),
-                    "what": what,
+            **def_doc,
+            "options": {
+                "xbox": {
+                    "default": DEFAULT_XBOX,
+                    "choices": {name: built[name]["choice_doc"] for name in PROFILES},
                 }
-                for addr, new, what in hook_specs
-            ],
+            },
         }
         cp.atomic_write_bytes(a.export_patch, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
-        # Self-check: applying the exported JSON patch onto stock must reproduce out_dat identically.
+        # Self-check: applying every profile (and the default) must reproduce out_dat identically.
+        for name in PROFILES:
+            rt_dat, rt_app = cp.apply_patch_file(raw, a.export_patch, {"xbox": name})
+            if rt_app != built[name]["patched_app"] or rt_dat != built[name]["out_dat"]:
+                sys.exit(f"SELF-TEST FAILED: JSON patch round-trip mismatch for xbox={name}")
         rt_dat, rt_app = cp.apply_patch_file(raw, a.export_patch)
-        if rt_app != patched_app or rt_dat != out_dat:
-            sys.exit("SELF-TEST FAILED: JSON patch round-trip mismatch")
-        print(f"wrote {a.export_patch} (round-trip verified)")
+        if rt_app != built[DEFAULT_XBOX]["patched_app"] or rt_dat != built[DEFAULT_XBOX]["out_dat"]:
+            sys.exit("SELF-TEST FAILED: JSON patch default round-trip mismatch")
+        print(f"wrote {a.export_patch} (round-trip verified for {', '.join(PROFILES)}; "
+              f"default xbox={DEFAULT_XBOX})")
+        chosen = built[a.xbox]
+    else:
+        chosen = build_profile(raw, stock_app, a.xbox)
 
     if a.output:
-        cp.atomic_write_bytes(a.output, out_dat)
-        print(f"wrote {a.output} ({len(out_dat)} bytes)")
+        cp.atomic_write_bytes(a.output, chosen["out_dat"])
+        print(f"wrote {a.output} ({len(chosen['out_dat'])} bytes)")
     if a.app_out:
-        cp.atomic_write_bytes(a.app_out, patched_app)
-        print(f"wrote {a.app_out} ({len(patched_app)} bytes)")
+        cp.atomic_write_bytes(a.app_out, chosen["patched_app"])
+        print(f"wrote {a.app_out} ({len(chosen['patched_app'])} bytes)")
     return 0
 
 

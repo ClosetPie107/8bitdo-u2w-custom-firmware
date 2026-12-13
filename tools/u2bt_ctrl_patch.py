@@ -65,6 +65,27 @@ REPORT1 = bytes.fromhex("""
 15 00 25 00 75 08 95 13 81 03
 """)
 
+# Report 1 for Xbox One S (045e:02fd, fw 4.8+), 16 data bytes (17 with report ID
+# 0x01; 18 on the wire with HIDP header 0xa1 0x01). Matches the genuine Microsoft
+# 045e:02fd fw 4.8+ Report 1 layout (Physical stick collections, Brake/Accelerator
+# triggers, Hat with physical range/units, sparse Buttons 1-15, Consumer AC Back).
+REPORT1_ONE_S = bytes.fromhex("""
+05 01 09 05 a1 01 85 01
+09 01 a1 00 09 30 09 31 15 00 27 ff ff 00 00 95 02 75 10 81 02 c0
+09 01 a1 00 09 32 09 35 15 00 27 ff ff 00 00 95 02 75 10 81 02 c0
+05 02 09 c5 15 00 26 ff 03 95 01 75 0a 81 02 15 00 25 00 75 06 95 01 81 03
+05 02 09 c4 15 00 26 ff 03 95 01 75 0a 81 02 15 00 25 00 75 06 95 01 81 03
+05 01 09 39 15 01 25 08 35 00 46 3b 01 66 14 00 75 04 95 01 81 42
+75 04 95 01 15 00 25 00 35 00 45 00 65 00 81 03
+05 09 19 01 29 0f 15 00 25 01 75 01 95 0f 81 02
+15 00 25 00 75 01 95 01 81 03
+05 0c 0a 24 02 15 00 25 01 95 01 75 01 81 02
+15 00 25 00 75 07 95 01 81 03
+""")
+
+PNP_PID_ELITE = bytes.fromhex("0b05")
+PNP_PID_ONE_S = bytes.fromhex("02fd")
+
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -164,16 +185,29 @@ def load_stock_dat(path: Path) -> bytes:
     return raw
 
 
-def build_sdp(stock_blob: bytes, report1: bytes = REPORT1) -> bytes:
-    """Rewrite mode-3 SDP HID Report 1 descriptor, fix nested lengths, set PnP PID 0b05."""
+REPORT2_STOCK_HDR = bytes.fromhex("05 01 09 80 85 02 a1 00 09 85")
+REPORT2_AC_HOME_HDR = bytes.fromhex("05 0c 09 01 85 02 a1 00 0a 23 02")
+
+
+def build_sdp(
+    stock_blob: bytes,
+    report1: bytes = REPORT1,
+    pnp_pid: bytes = PNP_PID_ELITE,
+    report2_ac_home: bool = False,
+) -> bytes:
+    """Rewrite mode-3 SDP HID Report 1 descriptor, fix nested lengths, set PnP PID."""
+    if len(pnp_pid) != 2:
+        raise ValueError(f"PnP PID must be 2 bytes, got {len(pnp_pid)}")
     blob = bytearray(stock_blob)
     desc = bytes(blob[DESC_OFF:DESC_OFF + DESC_LEN])
     if (not desc.startswith(bytes.fromhex("05010905a1018501"))
             or blob[DESC_OFF - 3:DESC_OFF] != bytes.fromhex("260132")):
         raise ValueError("mode 3 HID descriptor not found in stock SDP blob")
     tail = desc[-DESC_TAIL:]
-    if not (tail.startswith(bytes.fromhex("0501098085")) and tail.endswith(b"\xc0")):
+    if not (tail.startswith(REPORT2_STOCK_HDR) and tail.endswith(b"\xc0")):
         raise ValueError("unexpected mode 3 HID descriptor tail")
+    if report2_ac_home:
+        tail = REPORT2_AC_HOME_HDR + tail[len(REPORT2_STOCK_HDR):]
     new_desc = report1 + tail
     if len(new_desc) in (306, 307):
         raise ValueError("descriptor length would trigger xpadneo's legacy heuristic")
@@ -188,7 +222,7 @@ def build_sdp(stock_blob: bytes, report1: bytes = REPORT1) -> bytes:
     p = PNP_OFF + delta
     if blob[p:p + 6] != bytes.fromhex("0902020902e0"):
         raise ValueError("SDP PnP product ID not found")
-    blob[p + 4:p + 6] = bytes.fromhex("0b05")
+    blob[p + 4:p + 6] = pnp_pid
     return bytes(blob)
 
 
@@ -225,7 +259,20 @@ def apply_patch_bytes(
     app[o:o + len(new)] = new
 
 
-def apply_patch_file(stock_dat: bytes, patch_path: Path) -> tuple[bytes, bytes]:
+def patch_options(patch_path: Path) -> dict[str, tuple[str, list[str]]]:
+    """Return {option: (default, [choices])} declared by a patch file."""
+    doc = json.loads(patch_path.read_text(encoding="utf-8"))
+    return {
+        name: (opt["default"], list(opt["choices"]))
+        for name, opt in (doc.get("options") or {}).items()
+    }
+
+
+def apply_patch_file(
+    stock_dat: bytes,
+    patch_path: Path,
+    options: dict[str, str] | None = None,
+) -> tuple[bytes, bytes]:
     """Apply a redistribution-safe u2bt-ctrl-yc3121-patch-v1 JSON file onto stock v2.01 .dat.
 
     Returns (repacked_section1_dat, patched_plaintext_app).
@@ -242,8 +289,24 @@ def apply_patch_file(stock_dat: bytes, patch_path: Path) -> tuple[bytes, bytes]:
     if doc.get("cave_addr") != CAVE:
         raise ValueError(f"unexpected cave_addr {doc.get('cave_addr')!r}")
 
+    declared = doc.get("options") or {}
+    requested = dict(options or {})
+    for name in requested:
+        if name not in declared:
+            raise ValueError(f"patch file has no option {name!r}")
+
+    active = doc
+    for name, opt in declared.items():
+        choice = requested.get(name, opt["default"])
+        if choice not in opt["choices"]:
+            raise ValueError(
+                f"invalid --{name} choice {choice!r} "
+                f"(valid: {', '.join(opt['choices'])})"
+            )
+        active = opt["choices"][choice]
+
     app = bytearray(stock_app)
-    for entry in doc["patches"]:
+    for entry in active["patches"]:
         addr = int(entry["addr"], 0) if isinstance(entry["addr"], str) else int(entry["addr"])
         new = bytes.fromhex(entry["new_hex"])
         expected_len = int(entry["len"]) if "len" in entry else len(new)
@@ -253,10 +316,17 @@ def apply_patch_file(stock_dat: bytes, patch_path: Path) -> tuple[bytes, bytes]:
             expected_len=expected_len, old=old,
         )
 
-    cave = bytes.fromhex(doc["cave_hex"])
-    report1 = bytes.fromhex(doc["report1_hex"])
+    cave = bytes.fromhex(active["cave_hex"])
+    report1 = bytes.fromhex(active["report1_hex"])
+    pnp_pid = bytes.fromhex(active.get("pnp_pid", PNP_PID_ELITE.hex()))
+    report2_ac_home = bool(active.get("report2_ac_home", False))
     o = SDP_ADDR - BASE
-    sdp = build_sdp(bytes(stock_app[o:o + SDP_LEN]), report1)
+    sdp = build_sdp(
+        bytes(stock_app[o:o + SDP_LEN]),
+        report1,
+        pnp_pid=pnp_pid,
+        report2_ac_home=report2_ac_home,
+    )
     delta = len(sdp) - SDP_LEN
     cave_padded = cave + b"\xff" * (-len(cave) % 4)
     sdp_addr = CAVE + len(cave_padded)
@@ -282,13 +352,13 @@ def apply_patch_file(stock_dat: bytes, patch_path: Path) -> tuple[bytes, bytes]:
         raise ValueError(f"patched application too large ({len(app):#x} > {rp.MAX_APP_LEN:#x})")
 
     patched_app = bytes(app)
-    if len(patched_app) != doc.get("patched_app_len"):
+    if len(patched_app) != active.get("patched_app_len"):
         raise ValueError(
-            f"patched app length {len(patched_app):#x} != expected {doc.get('patched_app_len')!r}"
+            f"patched app length {len(patched_app):#x} != expected {active.get('patched_app_len')!r}"
         )
-    if sha256(patched_app) != doc.get("patched_app_sha256"):
+    if sha256(patched_app) != active.get("patched_app_sha256"):
         raise ValueError(
-            f"patched app SHA-256 mismatch: {sha256(patched_app)} != {doc.get('patched_app_sha256')}"
+            f"patched app SHA-256 mismatch: {sha256(patched_app)} != {active.get('patched_app_sha256')}"
         )
 
     out_dat = rp.build(stock_dat, patched_app)

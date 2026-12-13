@@ -1,4 +1,5 @@
-/* Xbox Elite Series 2 (Bluetooth Classic, 045e:0b05) personality for the
+/* Xbox Bluetooth Classic personality (Elite Series 2 045e:0b05, or
+ * Xbox One S 045e:02fd when compiled with -DXBOX_ONE_S) for the
  * 8BitDo Ultimate 2 Bluetooth controller (type 97), stock application v2.01.
  *
  * The stock image already carries a dormant mode 3 ("XINPUT_M"): its own BD_ADDR
@@ -6,11 +7,12 @@
  * rumble handler. It is never selected. This patch:
  *   - selects mode 3 instead of mode 0 in the Bluetooth slider position while
  *     the Elite flag is set (hooks.S, inside the stock selector 0x0101f230);
- *   - Home + X held at power-on (read in the first 3 s of the main loop)
- *     requests Elite; the stock mode-change path reboots into it, carried by
- *     a one-shot RAM token. Any other power-on = Switch. No flash writes;
- *   - replaces the mode-3 input builder with the 39-byte Elite Series 2 layout
- *     (SDL "updated firmware" Bluetooth format: paddles at byte 17).
+ *   - Home + X held at power-on (read in the first 1.5 s of the main loop)
+ *     requests Xbox mode; the stock mode-change path reboots into it, carried
+ *     by a one-shot RAM token. Any other power-on = Switch. No flash writes;
+ *   - replaces the mode-3 input builder with either the 39-byte Elite Series 2
+ *     layout (default: paddles at byte 17/18) or the 17-byte Xbox One S layout
+ *     (-DXBOX_ONE_S: 16 data bytes, no paddles).
  * The SDP record, PnP ID and Bluetooth name are patched by the build script.
  */
 #include <stdint.h>
@@ -126,12 +128,18 @@ static uint16_t trig10(uint8_t v) {
     return t > 1023u ? 1023u : (uint16_t)t;
 }
 
+#ifdef XBOX_ONE_S
+#define XBOX_REPORT_DATA_LEN 16u
+#else
+#define XBOX_REPORT_DATA_LEN 38u
+#endif
+
 /* Replaces the stock mode-3 builder 0x01022d94 (same arguments). out[0..1]
  * holds the HIDP header a1 01; the report data starts at out[2] (SDL data[1]).
  * Returns nonzero when the Home state changed (the caller then sends report 2). */
 int elite_build(uint32_t b, uint32_t sticks, uint32_t trig, uint8_t *out) {
     uint8_t *d = out + 1;                 /* d[i] == SDL data[i] */
-    for (unsigned i = 1; i < 39u; ++i) d[i] = 0;
+    for (unsigned i = 1; i <= XBOX_REPORT_DATA_LEN; ++i) d[i] = 0;
 
     for (unsigned i = 0; i < 4u; ++i)
         d[2 + 2 * i] = axis_hi((uint8_t)(sticks >> (8 * i)), &d[1 + 2 * i]);
@@ -175,6 +183,11 @@ int elite_build(uint32_t b, uint32_t sticks, uint32_t trig, uint8_t *out) {
     if (b & B_R3)    x |= 0x40;
     d[15] = x;
 
+#ifdef XBOX_ONE_S
+    /* SDL/Steam reads View/Select from byte 16 bit 0 (AC Back) on 045e:02fd,
+     * while Windows xinputhid and hid-microsoft use Button 11 (d[15] & 0x04). */
+    if (b & B_MINUS) d[16] = 0x01;
+#else
     /* Paddles, P1 = R4, P2 = PR, P3 = L4, P4 = PL (same as the U2W Elite mode).
      * d[19] (Consumer Order Movie = profile) stays 0, so hosts report the
      * paddles unmapped. */
@@ -185,6 +198,7 @@ int elite_build(uint32_t b, uint32_t sticks, uint32_t trig, uint8_t *out) {
     if (b & B_PL) x |= 0x08;
     d[17] = x;   /* Consumer Assign Selection (SDL, xpadneo) */
     d[18] = x;   /* the same bits as Buttons 21-24 (Linux hid-generic, Android) */
+#endif
 
     int guide_changed = (b & B_HOME) != (LAST_BTNS & B_HOME);
     LAST_BTNS = b;
@@ -192,5 +206,5 @@ int elite_build(uint32_t b, uint32_t sticks, uint32_t trig, uint8_t *out) {
 }
 
 /* Bluetooth name for mode 3 (stock returns the shared pointer at 0x205ac). */
-const char elite_bt_name[] = "8BitDo Ultimate 2 BT Xbox";
+const char elite_bt_name[] = "Xbox Wireless Controller";
 const char *elite_name(void) { return elite_bt_name; }

@@ -198,6 +198,13 @@ def main() -> int:
     src_g.add_argument("--package", type=Path, help="prebuilt section-1 type 97 .dat")
     ap.add_argument("--patch", type=Path, default=DEFAULT_PATCH,
                     help="JSON patch file (default: dist/u2bt-controller-v2.01-elite.patch.json)")
+    ap.add_argument(
+        "--xbox",
+        choices=("one-s", "elite"),
+        help="Xbox Bluetooth Classic identity: one-s = Xbox One S 045e:02fd "
+        "(standard 16-byte report, broadest compatibility including Windows XInput & iPadOS; default), "
+        "elite = Xbox Elite Series 2 045e:0b05 (39-byte report with 4 independent paddles)",
+    )
     ap.add_argument("--restore", action="store_true",
                     help="flash exact stock v2.01 section 1 instead of applying --patch")
     ap.add_argument("--execute", action="store_true", help="actually erase and write")
@@ -208,8 +215,12 @@ def main() -> int:
     if a.package:
         if a.restore:
             sys.exit("--restore cannot be combined with --package")
+        if a.xbox:
+            sys.exit("--xbox cannot be combined with --package")
         raw = a.package.read_bytes()
     else:
+        if a.restore and a.xbox:
+            sys.exit("--xbox cannot be combined with --restore")
         stock_dat = (
             cp.fetch_public_201(cache_path=DEFAULT_STOCK_CACHE)
             if a.fetch else cp.load_stock_dat(a.base)
@@ -219,8 +230,12 @@ def main() -> int:
             raw = rp.build(stock_dat, stock_app)
             print("mode: RESTORE exact stock v2.01 (section 1 only)")
         else:
-            raw, _ = cp.apply_patch_file(stock_dat, a.patch)
+            opts = {"xbox": a.xbox} if a.xbox else None
+            raw, _ = cp.apply_patch_file(stock_dat, a.patch, opts)
             print(f"mode: PATCH using {a.patch}")
+            for name, (default, choices) in cp.patch_options(a.patch).items():
+                chosen = (opts or {}).get(name, default)
+                print(f"option --{name}: {chosen} (choices: {', '.join(choices)}; default {default})")
 
     secs, sec = rp.app_section(raw)
     if a.package and len(secs) != 1:
@@ -319,7 +334,11 @@ def main() -> int:
             sys.exit("VERIFY FAILED: persistent records changed after save-info!")
 
         if do_reset:
-            pad.command(CMD_RESET, length=0, total=0)
+            try:
+                pad.command(CMD_RESET, length=0, total=0, retries=1)
+            except Exception:
+                # Bootloader often resets USB before echoing CMD_RESET.
+                pass
             print("reset sent")
         return 0
     finally:

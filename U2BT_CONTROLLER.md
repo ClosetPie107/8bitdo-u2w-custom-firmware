@@ -1,6 +1,6 @@
 # 8BitDo Ultimate 2 Bluetooth — Controller Custom Firmware
 
-Unofficial open-source Yichip `YC3121-L` (ARM Cortex-M0) firmware patch for the **8BitDo Ultimate 2 Bluetooth Controller** (firmware type `97`, logical PID `0x600f`, stock public **v2.01**), unlocking the firmware's dormant Bluetooth Classic Xbox mode as an **Xbox Elite Series 2 (`045e:0b05`)** personality with **all 4 independent paddles (`PL`, `PR`, `L4`, `R4`)**, **analog triggers**, **Guide button**, **rumble**, and **separate per-mode pairing storage** — while keeping stock **Switch / Switch 2** Bluetooth (including Switch 2 wake) and **2.4G dongle** modes completely intact.
+Unofficial open-source Yichip `YC3121-L` (ARM Cortex-M0) firmware patch for the **8BitDo Ultimate 2 Bluetooth Controller** (firmware type `97`, logical PID `0x600f`, stock public **v2.01**), unlocking the firmware's dormant Bluetooth Classic Xbox mode as **`Xbox Wireless Controller`** — selectable at flash time as either **Xbox One S (`045e:02fd`, default)** for broadest compatibility (Windows XInput, Linux/Steam, iPadOS, Android) or **Xbox Elite Series 2 (`045e:0b05`)** with **all 4 independent paddles (`PL`, `PR`, `L4`, `R4`)** — while keeping stock **Switch / Switch 2** Bluetooth (including Switch 2 wake) and **2.4G dongle** modes completely intact.
 
 > [!WARNING]
 > **Flashing custom firmware carries risk.**
@@ -12,11 +12,12 @@ Unofficial open-source Yichip `YC3121-L` (ARM Cortex-M0) firmware patch for the 
 
 ## Features
 
-- **Xbox Elite Series 2 Bluetooth Classic mode (`8BitDo Ultimate 2 BT Xbox`, `045e:0b05`):**
-  - Full 39-byte SDL/xpadneo Elite Series 2 Bluetooth input report: 16-bit sticks (`X`/`Y`/`Z`/`Rz`), 10-bit analog triggers (`LT`/`RT`, honoring stock digital-trigger switch), D-pad hat, sparse Xbox face/shoulder/stick buttons, **Guide** (Report 2), and **all 4 independent extra buttons/paddles** (`P1 = R4`, `P2 = PR`, `P3 = L4`, `P4 = PL`, exposed both as Consumer Assign Selection for SDL/Steam/xpadneo and as Buttons 21–24 for Linux `hid-generic` / Android).
-  - **Rumble** (Report 3 low/high-frequency motor output).
-  - **Own Bluetooth address & pairing slot:** uses the stock firmware's per-mode BD_ADDR derivation and mode-3 pairing slot (`0x0107e054`), so pairing a PC or Android phone in Elite mode does **not** overwrite your Switch / Switch 2 pairing in slot 0.
-  - **Pair button support:** holding **Pair** for ~1–2 s while in Elite mode reboots cleanly into Elite pairing mode to pair with a different host.
+- **Xbox Bluetooth Classic mode (`Xbox Wireless Controller`), chosen when flashing with `--xbox`:**
+  - **`--xbox one-s` (default, broadest compatibility): Xbox One S (`045e:02fd`).** Genuine Xbox One S fw 4.8+ Bluetooth Classic HID descriptor (16-byte input report, `X`/`Y`/`Z`/`Rz` sticks, 10-bit `Brake`/`Accelerator` triggers, hat, sparse 15-button layout + `AC Back`, and Report 2 `AC Home` Guide). Verified on **Windows** (native XInput), **Linux / Steam Input**, and **iPadOS 15**; uses its own BD_ADDR distinct from `elite` so switching profiles never collides with host caches.
+  - **`--xbox elite`: Xbox Elite Series 2 (`045e:0b05`).** Full 39-byte SDL/xpadneo Elite Series 2 Bluetooth input report with the same sticks, triggers, buttons, and Guide plus **all 4 independent extra buttons/paddles** (`P1 = R4`, `P2 = PR`, `P3 = L4`, `P4 = PL`, exposed both as Consumer Assign Selection for SDL/Steam/xpadneo and as Buttons 21–24 for Linux `hid-generic` / Android). Verified on **Windows** (native XInput), **Linux / Steam Input**, and **Android**.
+  - **Rumble** (Report 3 low/high-frequency motor output) and **Windows stability fix** (skips dormant mode 3's `BT_ResetFeatures`/`BT_SetSniff(0, 0)` calls that disabled LMP Sniff and caused Windows to drop the connection after ~10–15 s) in both profiles.
+  - **Own Bluetooth address & pairing slot:** uses a per-profile mode-3 BD_ADDR and the mode-3 pairing slot (`0x0107e054`), so pairing a PC, iPad, or Android device in Xbox mode does **not** overwrite your Switch / Switch 2 pairing in slot 0.
+  - **Pair button support:** holding **Pair** for ~1–2 s while in Xbox mode reboots cleanly into pairing mode to pair with a different host.
 - **Stock Switch / Switch 2 & 2.4G modes unchanged:**
   - Normal power-on (slider at **Bluetooth**, press **Home**) boots directly into stock Switch mode with Switch 2 reconnect and wake intact.
   - Slider at **2.4G** is completely untouched.
@@ -28,20 +29,21 @@ Unofficial open-source Yichip `YC3121-L` (ARM Cortex-M0) firmware patch for the 
 With the rear slider in the **Bluetooth** position (from off):
 
 - **Switch / Switch 2 mode (default):** Press **Home** to power on.
-- **Xbox Elite Series 2 mode:** Hold **X** (without **Y**) while powering on with **Home** (any **X** press without **Y** during the first 1.5 s after startup switches into Elite mode).
-  - First time (or to pair a new host): hold **Pair** for ~1–2 s while in Elite mode, then pair **`8BitDo Ultimate 2 BT Xbox`** (`045e:0b05`) on your PC or Android device. *(Note: enabling the Pair button in mode 3 replaces the stock mode-1 Pair gate, which is unused by the U2BT slider.)*
-  - Subsequent sessions: holding **X** + tapping **Home** automatically reconnects to the last paired Elite host.
+- **Xbox mode (`one-s` or `elite`):** Hold **X** (without **Y**) while powering on with **Home** (any **X** press without **Y** during the first 1.5 s after startup switches into Xbox mode).
+  - First time (or to pair a new host): hold **Pair** for ~1–2 s while in Xbox mode, then pair **`Xbox Wireless Controller`** (`045e:02fd` or `045e:0b05`) on your PC, iPad, or Android device. *(Note: enabling the Pair button in mode 3 replaces the stock mode-1 Pair gate, which is unused by the U2BT slider.)*
+  - Subsequent sessions: holding **X** + tapping **Home** automatically reconnects to the last paired Xbox host.
   - Powering off and waking later with just **Home** returns to Switch mode.
 
 ### Host Compatibility
 
 | Host | Status | Notes |
 | --- | --- | --- |
-| **Linux / Steam Input** | Verified | Full buttons, analog triggers, sticks, Guide, rumble, and all 4 paddles (`P1`–`P4`); automatic reconnect |
-| **Android** | Verified | Full buttons, triggers, sticks, and paddles via Bluetooth Classic HID |
+| **Windows** | Verified | Native XInput (`Bluetooth XINPUT compatible input device`), stays connected in both `one-s` and `elite` (paddles untested on Windows) |
+| **Linux / Steam Input** | Verified | Full buttons, analog triggers, sticks, Guide, rumble (`one-s` & `elite`), plus all 4 independent paddles (`P1`–`P4`) in `elite`; automatic reconnect |
+| **iPadOS 15 (iPad Air 2)** | Verified (`one-s`) | Connects cleanly with default `--xbox one-s` (`045e:02fd`); `--xbox elite` (`045e:0b05`) pairing times out |
+| **Android** | Verified (`elite`) | Full buttons, triggers, sticks, and paddles via Bluetooth Classic HID (`one-s` expected to work identically without paddles) |
 | **Switch / Switch 2** | Verified | Stock Switch mode (Home-only power-on) and Switch 2 wake unaffected |
-| **iPadOS 15 (iPad Air 2)** | Known issue | Discovered in Bluetooth Settings, but pairing times out (*"pairing took too long"*) |
-| **USB wired (in Elite mode) / macOS / newer iPadOS** | Untested | Stock mode 3 falls through to wired Switch mode on USB |
+| **USB wired (in Xbox mode) / macOS / newer iPadOS** | Untested | Stock mode 3 falls through to wired Switch mode on USB |
 
 ## Prerequisites
 
@@ -75,8 +77,10 @@ This will:
 
 ### 3. Flash the Controller
 ```bash
-python3 tools/u2bt_ctrl_flash.py --fetch --execute
+python3 tools/u2bt_ctrl_flash.py --fetch --execute                # Xbox One S (045e:02fd, default — Windows/Linux/iPadOS)
+python3 tools/u2bt_ctrl_flash.py --fetch --xbox elite --execute   # Xbox Elite Series 2 (045e:0b05 — 4 independent paddles)
 ```
+When switching `--xbox` profiles later (or after upgrading from an earlier build with the old Bluetooth name), remove the old Bluetooth pairing on your host and re-pair so the OS does not keep a cached HID descriptor or name.
 Wait ~1–2 minutes until you see `application and persistent records verified`, `save-info OK`, and `reset sent`. The flasher reads back and verifies the entire application region and checks that your pairing records were untouched before committing `save-info` and resetting.
 
 ### 4. Restoring Stock Public v2.01
