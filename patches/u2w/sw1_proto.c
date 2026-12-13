@@ -28,8 +28,10 @@ extern void     host_flash_erase(uint32_t addr);
 extern void     host_set_rumble(uint8_t left, uint8_t right, uint8_t duration);
 extern int      host_usb_send(const uint8_t *p, uint32_t len, uint8_t report_id);
 extern uint32_t host_get_system_tick(void);
+extern uint8_t  host_ll_tx_fifo_num(void);
 #define CALL_USB_SEND(p, l, id)         host_usb_send((p), (l), (id))
 #define CALL_SYSTEM_TICK()              host_get_system_tick()
+#define CALL_LL_TX_FIFO_NUM()           host_ll_tx_fifo_num()
 #define CALL_GATT_NOTIFY(c, h, p, l)    host_gatt_notify((c), (h), (p), (l))
 #define CALL_GET_BAT_PCT()              host_get_battery_pct()
 #define CALL_GET_IMU(ax,ay,az,gx,gy,gz) host_get_imu((ax),(ay),(az),(gx),(gy),(gz))
@@ -43,11 +45,13 @@ extern void    stock_flash_erase_sector(uint32_t addr);
 extern void    stock_flash_enable_writes(void);
 extern void    stock_flash_protect(void);
 extern int     stock_l2cap_rx(uint16_t conn_h, uint8_t *raw);
+extern uint8_t stock_ll_tx_fifo_num(void);
 extern void    stock_set_rumble(uint8_t left, uint8_t right, uint8_t duration);
 /* Writes Report ID + len bytes to EP4 IN; returns 1 when queued, 0 if busy / not configured. */
 extern int     stock_usb_ep4_send(const uint8_t *buf, uint32_t len, uint8_t report_id);
 #define CALL_USB_SEND(p, l, id)         stock_usb_ep4_send((p), (l), (id))
 #define CALL_SYSTEM_TICK()              (*(volatile uint32_t *)0x00800740u)
+#define CALL_LL_TX_FIFO_NUM()           stock_ll_tx_fifo_num()
 #define CALL_GATT_NOTIFY(c, h, p, l)    stock_gatt_notify((c), (h), (p), (l))
 #define CALL_GET_BAT_PCT()              stock_get_battery_pct()
 #define CALL_GET_IMU(ax,ay,az,gx,gy,gz) stock_get_imu((ax),(ay),(az),(gx),(gy),(gz))
@@ -552,10 +556,17 @@ int sw1_send_input_report(void) {
         if (!s->usb_stream) {
             return 0;
         }
-    } else if (s->input_mode == 0x3fu) {
-        return sw1_send_simple_report();
-    } else if ((s->cccd_in30[0] & 0x01u) == 0u) {
-        return 0;
+    } else {
+        uint8_t cccd = s->input_mode == 0x3fu ? s->cccd_in3f[0] : s->cccd_in30[0];
+        if ((cccd & 0x01u) == 0u) {
+            return 0;
+        }
+        if (CALL_LL_TX_FIFO_NUM() > 1u) {
+            return 1;
+        }
+        if (s->input_mode == 0x3fu) {
+            return sw1_send_simple_report();
+        }
     }
 
     uint8_t rep[SW1_USB_BODY_LEN];

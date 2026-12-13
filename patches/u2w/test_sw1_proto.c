@@ -26,6 +26,9 @@ static int      usb_busy_count;
 static int      usb_tx_locked;
 static int      usb_auto_lock;
 static uint32_t mock_tick;
+static uint8_t  mock_tx_fifo_num;
+
+uint8_t host_ll_tx_fifo_num(void) { return mock_tx_fifo_num; }
 
 int host_usb_send(const uint8_t *p, uint32_t len, uint8_t report_id) {
     assert(len == SW1_USB_BODY_LEN);
@@ -626,6 +629,39 @@ int main(void) {
     }
     g_sw1_test_usb = 0u;
     printf("PASS: Wired USB Switch 1 handshake, 0x21 replies, paced 0x30 IMU stream & rumble verified!\n");
+
+    /* 12. BLE TX-FIFO cap allows 1 in-flight unACKed report, drops >=2 backlog without blocking USB */
+    {
+        sw1_on_ble_connect();
+        g_s2_test_state.cccd_in3f[0] = 0x01u;
+        g_s2_test_state.cccd_in30[0] = 0x01u;
+        g_sw1_test_usb = 0u;
+
+        mock_btn = 1u << 12; /* A */
+        int before = noti_calls;
+        mock_tx_fifo_num = 1u;
+        g_s2_test_state.input_mode = 0x3fu;
+        assert(sw1_send_input_report() == 0 && noti_calls == before + 1 && last_noti_handle == SW1_H_IN3F);
+        g_s2_test_state.input_mode = 0x30u;
+        assert(sw1_send_input_report() == 0 && noti_calls == before + 2 && last_noti_handle == SW1_H_IN30);
+
+        mock_tx_fifo_num = 2u;
+        g_s2_test_state.input_mode = 0x3fu;
+        assert(sw1_send_input_report() == 1 && noti_calls == before + 2);
+        g_s2_test_state.input_mode = 0x30u;
+        assert(sw1_send_input_report() == 1 && noti_calls == before + 2);
+
+        /* Wired USB ignores BLE TX FIFO depth */
+        sw1_usb_begin();
+        g_sw1_test_usb = 1u;
+        g_s2_test_state.usb_stream = 1u;
+        mock_tx_fifo_num = 3u;
+        int usb_before = usb_calls;
+        assert(sw1_send_input_report() == 0 && usb_calls == usb_before + 1);
+        mock_tx_fifo_num = 0u;
+        g_sw1_test_usb = 0u;
+        printf("PASS: Switch 1 BLE TX-FIFO pacing verified!\n");
+    }
 
     return 0;
 }
