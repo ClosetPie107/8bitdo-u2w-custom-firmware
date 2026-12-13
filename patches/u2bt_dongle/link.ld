@@ -6,6 +6,7 @@ SECTIONS {
     .hook_link_ev    0x1e0a3ec : { *(.hook_link_ev) }
     .hook_hk_a1      0x1e0a652 : { *(.hook_hk_a1) }
     .hook_hk_a2      0x1e0a794 : { *(.hook_hk_a2) }
+    .hook_boot_mode  0x1e0aca4 : { *(.hook_boot_mode) }
 
     .cave_dinput 0x1e32000 : {
         *(.text.pack)
@@ -17,9 +18,11 @@ SECTIONS {
         *(.text.out)
         . = ALIGN(4);
         *(.text.link)
+        . = ALIGN(4);
+        *(.text.boot)
     }
 
-    .cave_tx_fix 0x1e32300 : {
+    .cave_tx_fix 0x1e32400 : {
         *usb_tx_fix.o(.text .text.* .rodata*)
     }
 

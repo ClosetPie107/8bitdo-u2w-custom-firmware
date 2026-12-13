@@ -29,6 +29,7 @@ ELF_SECTIONS = [
     ".hook_link_ev",
     ".hook_hk_a1",
     ".hook_hk_a2",
+    ".hook_boot_mode",
     ".cave_dinput",
     ".cave_tx_fix",
 ]

@@ -17,12 +17,12 @@ Unofficial open-source JieLi BR22 (`pi32v2`) firmware patch for the **8BitDo Ult
   - Automatically requests IMU streaming from the controller (`[a1 a5 dd 00]`) when connecting in D-Input mode (at the Ultimate 2 Bluetooth controller firmware's default 100 Hz IMU rate).
   - Forwards **D-Input rumble (`Report ID 0x05`)** over 2.4G with automatic keep-alive refresh so Steam Input / SDL vibration holds full strength alongside live 6-axis gyro.
   - Defaults D-Input USB PID to **`2dc8:6012`** so Steam Input and Linux `60-steam-input.rules` immediately recognize it with full gyro, rumble, and back/bumper paddle support (pass `--pid 0x6011` if you prefer the stock PID).
-- **Runtime mode switching (persisted across controller restarts while the receiver stays plugged in):**
+- **Runtime mode switching (persisted in receiver flash across both controller restarts and receiver unplugs):**
   Hold for ~1.8 seconds while connected over 2.4G:
   - `SELECT + B` → **D-Input Gyro** (`2dc8:6012`)
   - `SELECT + X` → **XInput** (`2dc8:310b` active / `2dc8:3109` idle)
   - `SELECT + Y` → **Switch Pro** (`057e:2009`)
-  - `SELECT + START` → **Default**
+  - `SELECT + START` → **Default** (restores stock automatic XInput/Switch boot behavior)
 - **USB interrupt-IN deadlock fix for runtime mode switching (`usb_g_intr_write` @ `0x1e02384`):**
   - Stock v1.03's USB stack calls `usb_g_intr_write()` from Priority-3 `sys_hi_timer` (IRQ 5) using a Priority-1 `jiffies` timeout while blocking Priority-3 USB ISR (IRQ 9), and never clears its `usb_configured` flag on USB re-enumeration. Official stock v1.03 doesn't expose this because it lacks runtime mode switching, but once runtime mode switching is active (as in this patch or 8BitDo's unpublished beta firmware), switching modes while connected (especially XInput → Switch) could freeze the receiver until a ~4 s hardware watchdog reset or fail `SET_CONFIGURATION #1` (`-110`).
   - The replacement gates IN writes on `USB_CON0` bit 2 and true USB 2.0 `USB_STATE_CONFIGURED` (`4`), and replaces the Priority-1 timeout with Priority-6 Timer0 (`2 ms`) + per-endpoint non-blocking backoff that auto-recovers as soon as the host polls the endpoint.

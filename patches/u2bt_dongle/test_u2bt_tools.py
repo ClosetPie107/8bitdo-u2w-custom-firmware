@@ -104,7 +104,7 @@ def test_extract_and_repack_roundtrip() -> None:
     assert rt == dat
 
     # Modified repack updates CRCs and passes extraction
-    mod_app = "8BitDo UM 2 GyroD   ".encode("utf-16le") + b"\xaa" * 256
+    mod_app = "8BitDo U2BT Receiver".encode("utf-16le") + b"\xaa" * 256
     out = rp.repack(dat, mod_app)
     assert out != dat
     out_files, _ = ex.extract(out)
@@ -147,7 +147,7 @@ def test_dist_patch_manifest_and_guards() -> None:
             raise AssertionError(f"expected rejection for PID {bad_pid:#x}")
         except ValueError:
             pass
-    for bad_name in ("8BitDo UM 2 GyroD", "8BitDo UM 2 GyroD  é", "8BitDo Wireless Pad "):
+    for bad_name in ("8BitDo U2BT Rec", "8BitDo U2BT Receiv é", "8BitDo Wireless Pad "):
         try:
             up.patch_pid_and_name(bytearray(dummy_app), pid=up.DEFAULT_DINPUT_PID, product_name=bad_name)
             raise AssertionError(f"expected rejection for name {bad_name!r}")

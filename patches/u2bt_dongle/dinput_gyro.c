@@ -23,6 +23,7 @@
 #define BATT_BYTE  (*(volatile uint8_t  *)(BASE + 0x3bau))
 #define IMU_PTR    ((const volatile uint8_t *)(BASE + 0x3c4u))
 #define RX_BTN     (*(volatile uint32_t *)(BASE + 0x3d8u))
+#define NVM_MODE   (*(volatile uint16_t *)(BASE + 0xd72u))
 
 /* Unused zeroed BSS gap inside 0x69b0 struct (+0x514..+0x52b) */
 #define HK_COMBO   (*(volatile uint32_t *)(BASE + 0x514u))
@@ -43,11 +44,13 @@ typedef void (*orig_vendor_out_fn)(uint8_t *payload, uint32_t len);
 #define nvm_save        ((nvm_save_fn)0x1e0b13cu)
 #define set_rumble      ((set_rumble_fn)0x1e007aau)
 #define orig_vendor_out ((orig_vendor_out_fn)0x1e0199au)
+#define orig_boot_led   ((post_key_fn)0x1e00b68u)
 #define SEC_PACK        __attribute__((section(".text.pack"), noinline))
 #define SEC_SEND        __attribute__((section(".text.send"), noinline))
 #define SEC_HOTKEY      __attribute__((section(".text.hotkey"), noinline))
 #define SEC_OUT         __attribute__((section(".text.out"), noinline))
 #define SEC_LINK        __attribute__((section(".text.link"), noinline))
+#define SEC_BOOT        __attribute__((section(".text.boot"), noinline))
 #endif
 
 SEC_PACK
@@ -191,9 +194,14 @@ void dinput_out_hook(uint8_t *payload, uint32_t len) {
     orig_vendor_out(payload, len);
 }
 
-/* Hooked at 0x1e0a3ec (disconnect & reconnect post_key in 0x1e0a31e): when a user
- * selected a persistent mode (SAV_MODE != 6), keep ACT_MODE/RAD_MODE/USB_MODE intact
- * across controller power-off instead of reverting to XInput/Switch on disconnect. */
+/* Hooked at 0x1e0a3ec (disconnect & reconnect post_key in 0x1e0a31e):
+ *  - on disconnect (ev 19/21) with SAV_MODE != 6: keep ACT_MODE/RAD_MODE = SAV_MODE
+ *    and post_key(21) to drop cleanly to idle 2dc8:3109 (avoiding ev 19's full
+ *    cpu_reset, ghost gamepads while off, and stale XInput state across sleep);
+ *  - on connect (ev 15) with SAV_MODE != 6 and USB_MODE != SAV_MODE (e.g. cold
+ *    boot or after idle 2dc8:3109, USB_MODE == 7): stock skips post_key(20)
+ *    whenever SAV_MODE != 6, so re-arm ACT_MODE/RAD_MODE/MODE_ACT and post_key(20)
+ *    here to switch USB straight into the persisted mode. */
 SEC_LINK
 void link_event_hook(uint32_t ev) {
     if (ev == 19u || ev == 21u) {
@@ -203,10 +211,41 @@ void link_event_hook(uint32_t ev) {
         if (SAV_MODE != 6u) {
             uint32_t mode = SAV_MODE;
             ACT_MODE = mode;
-            /* D-Input (1) uses Switch radio mode (0) so 6-axis IMU streams immediately on reconnect. */
-            RAD_MODE = (mode == 1u) ? 0u : mode;
+            RAD_MODE = mode;
+            post_key(21u);
             return;
         }
+    } else if (ev == 15u && SAV_MODE != 6u && USB_MODE != SAV_MODE) {
+        uint32_t mode = SAV_MODE;
+        ACT_MODE = mode;
+        /* ev 20 (0x1e06e9e) re-enumerates USB to RAD_MODE; for D-Input (1),
+         * dinput_pack_hook then flips RAD_MODE 1 -> 0 once USB_READY to start IMU. */
+        RAD_MODE = mode;
+        TX_FLAGS |= 0x04u;
+        MODE_ACT = 1u;
+        post_key(20u);
     }
     post_key(ev);
+}
+
+/* Hooked at 0x1e0aca4 (boot set_led_raw(0) after NVM load & paired-MAC init):
+ * restore the last hotkey-saved 2.4G mode (0=Switch, 1=D-Input, 3=XInput) from
+ * flash-backed NVM_MODE (BASE + 0xd72 = mode + 0xa5) into SAV_MODE and RAD_MODE,
+ * and boot cleanly in idle 2dc8:3109 (USB_MODE = 7) while keeping stock ACT_MODE
+ * for radio init. Keeping RAD_MODE != 7 ensures 0x1e0a3dc does not skip
+ * link_event_hook(15) on controller connect, which then switches USB straight
+ * into SAV_MODE. Unpaired dongles (USB_MODE == 7) and Default/blank NVM (mode 6
+ * or invalid) keep stock boot defaults untouched. */
+SEC_BOOT
+void boot_mode_hook(uint32_t arg) {
+    orig_boot_led(arg);
+    if (USB_MODE == 7u) {
+        return;
+    }
+    uint32_t mode = (uint16_t)(NVM_MODE - 0xa5u);
+    if (mode == 0u || mode == 1u || mode == 3u) {
+        SAV_MODE = mode;
+        RAD_MODE = mode;
+        USB_MODE = 7u;
+    }
 }

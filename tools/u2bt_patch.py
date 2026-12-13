@@ -34,14 +34,14 @@ ADDR_DINPUT_PID = 0x1E11327
 ADDR_RDESC_LEN_INSN = 0x1E001DA
 ADDR_DINPUT_RDESC = 0x1E11BCB
 ADDR_CAVE_DINPUT = 0x1E32000
-ADDR_CAVE_TX_FIX = 0x1E32300
+ADDR_CAVE_TX_FIX = 0x1E32400
 ADDR_TX_FIX_RAM_INIT = 0x1E32FA0  # Boot-zeroed flash backing for EP_BUSY_MASK @ RAM 0x4c04
 
 DEFAULT_DINPUT_PID = 0x6012
 STOCK_DINPUT_PID = 0x6011
 ALLOWED_DINPUT_PIDS = {STOCK_DINPUT_PID, DEFAULT_DINPUT_PID}
 STOCK_PRODUCT_NAME = "8BitDo UM 2 Receiver"
-DEFAULT_PRODUCT_NAME = "8BitDo UM 2 GyroD   "
+DEFAULT_PRODUCT_NAME = "8BitDo U2BT Receiver"
 
 # Ultimate 2 34-byte D-Input HID Report Descriptor (136 bytes, Report ID 0x01:
 # hat, sticks, triggers, 24 buttons incl. L4/R4/PL/PR, battery, 12-byte 6-axis IMU;
@@ -65,8 +65,9 @@ PATCH_SECTIONS: list[tuple[str, int, int, int, str | None]] = [
     (".hook_link_ev", 0x1E0A3EC, 4, 4, "bfeabdb1"),
     (".hook_hk_a1", 0x1E0A652, 4, 4, "bfea8ab0"),
     (".hook_hk_a2", 0x1E0A794, 4, 4, "bfeae9af"),
+    (".hook_boot_mode", 0x1E0ACA4, 4, 4, "bfea60af"),
     (".rdesc", ADDR_DINPUT_RDESC, 145, 145, None),
-    (".cave_dinput", ADDR_CAVE_DINPUT, 1, 0x300, None),
+    (".cave_dinput", ADDR_CAVE_DINPUT, 1, 0x400, None),
     (".cave_tx_fix", ADDR_CAVE_TX_FIX, 1, 0x300, None),
 ]
 PATCH_SECTION_MAP: dict[str, tuple[int, int, int, str | None]] = {

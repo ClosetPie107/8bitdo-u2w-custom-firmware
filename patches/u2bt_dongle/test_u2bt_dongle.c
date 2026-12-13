@@ -17,6 +17,7 @@ uint8_t  g_mode_act;
 uint8_t  g_batt_byte;
 uint8_t  g_imu_bytes[12];
 uint32_t g_rx_btn;
+uint16_t g_nvm_mode;
 uint32_t g_hk_combo;
 uint32_t g_hk_count;
 uint32_t g_rmb_ticks;
@@ -48,6 +49,8 @@ static uint32_t g_rumble_right;
 static int g_vendor_out_calls;
 static uint8_t *g_vendor_out_last_ptr;
 static uint32_t g_vendor_out_last_len;
+static int g_boot_led_calls;
+static uint32_t g_boot_led_last;
 
 /* Mock TXCSR behavior (per-EP) */
 static uint32_t g_txcsr_val[8];
@@ -72,6 +75,7 @@ static void reset_env(void) {
     g_batt_byte = 0;
     memset(g_imu_bytes, 0, sizeof(g_imu_bytes));
     g_rx_btn = 0;
+    g_nvm_mode = 0;
     g_hk_combo = 0;
     g_hk_count = 0;
     g_rmb_ticks = 0;
@@ -102,6 +106,8 @@ static void reset_env(void) {
     g_vendor_out_calls = 0;
     g_vendor_out_last_ptr = NULL;
     g_vendor_out_last_len = 0;
+    g_boot_led_calls = 0;
+    g_boot_led_last = 0;
 
     memset(g_txcsr_val, 0, sizeof(g_txcsr_val));
     g_txcsr_reads = 0;
@@ -152,6 +158,11 @@ void orig_vendor_out(uint8_t *payload, uint32_t len) {
     g_vendor_out_calls++;
     g_vendor_out_last_ptr = payload;
     g_vendor_out_last_len = len;
+}
+
+void orig_boot_led(uint32_t arg) {
+    g_boot_led_calls++;
+    g_boot_led_last = arg;
 }
 
 uint32_t read_icfg(void) {
@@ -443,31 +454,55 @@ static void test_dinput_out_hook(void) {
 }
 
 static void test_link_event_hook(void) {
-    /* 1. Disconnect with SAV_MODE=1 (D-Input) keeps ACT_MODE=1, RAD_MODE=0 (IMU) and suppresses ev 19/21 */
+    /* 1. Disconnect with SAV_MODE=1 (D-Input) keeps ACT/RAD=1 and posts ev 21 (idle 2dc8:3109, no cpu_reset) */
     reset_env();
     g_sav_mode = 1u;
     g_act_mode = 1u;
     g_rad_mode = 0u; /* IMU streaming mode */
     link_event_hook(19u);
-    assert(g_post_key_calls == 0);
-    assert(g_act_mode == 1u && g_rad_mode == 0u);
+    assert(g_post_key_calls == 1 && g_post_key_log[0] == 21u);
+    assert(g_act_mode == 1u && g_rad_mode == 1u);
 
     /* Same if stock tried to reset RAD_MODE=3 and post ev 21 */
+    reset_env();
+    g_sav_mode = 1u;
     g_rad_mode = 3u;
     link_event_hook(21u);
-    assert(g_post_key_calls == 0);
-    assert(g_act_mode == 1u && g_rad_mode == 0u);
+    assert(g_post_key_calls == 1 && g_post_key_log[0] == 21u);
+    assert(g_act_mode == 1u && g_rad_mode == 1u);
 
-    /* Non-D-Input persistent mode (e.g. SAV_MODE=3 XInput) keeps RAD_MODE=SAV_MODE */
+    /* Non-D-Input persistent mode (e.g. SAV_MODE=3 XInput) drops cleanly to idle via ev 21 */
+    reset_env();
     g_sav_mode = 3u;
     g_rad_mode = 0u;
     link_event_hook(19u);
-    assert(g_post_key_calls == 0);
+    assert(g_post_key_calls == 1 && g_post_key_log[0] == 21u);
     assert(g_act_mode == 3u && g_rad_mode == 3u);
 
-    /* 2. Reconnect (ev 15) always forwards to post_key(15) */
+    /* 2. Reconnect (ev 15) when USB_MODE already matches SAV_MODE only forwards post_key(15) */
+    g_usb_mode = 3u;
     link_event_hook(15u);
-    assert(g_post_key_calls == 1 && g_post_key_log[0] == 15u);
+    assert(g_post_key_calls == 2 && g_post_key_log[1] == 15u);
+
+    /* 2b. First connect after cold boot (USB_MODE=7 idle, SAV_MODE=1 D-Input) posts ev 20 + 15 */
+    reset_env();
+    g_sav_mode = 1u;
+    g_usb_mode = 7u;
+    g_act_mode = 3u;
+    g_rad_mode = 7u;
+    g_mode_act = 0u;
+    link_event_hook(15u);
+    assert(g_act_mode == 1u && g_rad_mode == 1u && g_mode_act == 1u);
+    assert((g_tx_flags & 0x04u) != 0);
+    assert(g_post_key_calls == 2 && g_post_key_log[0] == 20u && g_post_key_log[1] == 15u);
+
+    /* Same for Switch (SAV_MODE=0) from idle USB_MODE=7 */
+    reset_env();
+    g_sav_mode = 0u;
+    g_usb_mode = 7u;
+    link_event_hook(15u);
+    assert(g_act_mode == 0u && g_rad_mode == 0u && g_mode_act == 1u);
+    assert(g_post_key_calls == 2 && g_post_key_log[0] == 20u && g_post_key_log[1] == 15u);
 
     /* 3. Default/auto mode (SAV_MODE=6) preserves exact stock disconnect behavior */
     reset_env();
@@ -478,11 +513,48 @@ static void test_link_event_hook(void) {
     assert(g_rad_mode == 3u);
 }
 
+static void test_boot_mode_hook(void) {
+    /* 1. Saved D-Input/Switch/XInput restores SAV_MODE/RAD_MODE and sets idle USB_MODE=7, keeping stock ACT */
+    const uint32_t valid_modes[] = { 0u, 1u, 3u };
+    for (size_t i = 0; i < sizeof(valid_modes) / sizeof(valid_modes[0]); ++i) {
+        reset_env();
+        g_act_mode = 3u; g_usb_mode = 3u; g_sav_mode = 6u; g_rad_mode = 7u; g_mode_act = 0u;
+        g_nvm_mode = (uint16_t)(0xa5u + valid_modes[i]);
+        boot_mode_hook(0u);
+        assert(g_boot_led_calls == 1 && g_boot_led_last == 0u);
+        assert(g_sav_mode == valid_modes[i]);
+        assert(g_rad_mode == valid_modes[i]);
+        assert(g_usb_mode == 7u);
+        assert(g_act_mode == 3u && g_mode_act == 0u);
+    }
+
+    /* 2. Default (0xa5 + 6), blank (0x0000 / 0xffff), and unsupported (0xa5 + 2) keep stock */
+    const uint16_t keep_stock[] = { 0xa5u + 6u, 0x0000u, 0xffffu, 0xa5u + 2u, 0xa5u + 7u };
+    for (size_t i = 0; i < sizeof(keep_stock) / sizeof(keep_stock[0]); ++i) {
+        reset_env();
+        g_act_mode = 3u; g_usb_mode = 3u; g_sav_mode = 6u; g_rad_mode = 7u; g_mode_act = 0u;
+        g_nvm_mode = keep_stock[i];
+        boot_mode_hook(0u);
+        assert(g_boot_led_calls == 1);
+        assert(g_sav_mode == 6u && g_act_mode == 3u && g_usb_mode == 3u);
+        assert(g_rad_mode == 7u && g_mode_act == 0u);
+    }
+
+    /* 3. Unpaired dongle (USB_MODE == 7) keeps stock pairing state even if NVM has a mode */
+    reset_env();
+    g_act_mode = 0u; g_usb_mode = 7u; g_sav_mode = 6u; g_rad_mode = 1u; g_mode_act = 1u;
+    g_nvm_mode = 0xa5u + 1u;
+    boot_mode_hook(0u);
+    assert(g_boot_led_calls == 1);
+    assert(g_usb_mode == 7u && g_sav_mode == 6u && g_act_mode == 0u && g_rad_mode == 1u);
+}
+
 int main(void) {
     test_dinput_pack_and_send();
     test_hotkey_hook();
     test_dinput_out_hook();
     test_link_event_hook();
+    test_boot_mode_hook();
     test_usb_tx_fix();
     puts("PASS: all U2BT dongle C host tests passed.");
     return 0;

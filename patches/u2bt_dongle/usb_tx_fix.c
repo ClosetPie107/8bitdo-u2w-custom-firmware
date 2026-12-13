@@ -10,7 +10,7 @@
  *    Use Priority-6 Timer0 (*(0x6568), 2ms) + per-EP non-blocking backoff once an unpolled
  *    endpoint times out (~8-10ms in ISR), auto-clearing as soon as the host drains the FIFO.
  *
- * Placed in verified-zero flash cave at 0x1e32300 (360 bytes compiled with pi32v2 clang -Os).
+ * Placed in verified-zero flash cave at 0x1e32400 (compiled with pi32v2 clang -Os).
  */
 
 #include <stdint.h>

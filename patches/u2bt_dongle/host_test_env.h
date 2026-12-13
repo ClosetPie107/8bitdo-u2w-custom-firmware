@@ -16,6 +16,7 @@ extern uint8_t  g_mode_act;
 extern uint8_t  g_batt_byte;
 extern uint8_t  g_imu_bytes[12];
 extern uint32_t g_rx_btn;
+extern uint16_t g_nvm_mode;
 extern uint32_t g_hk_combo;
 extern uint32_t g_hk_count;
 extern uint32_t g_rmb_ticks;
@@ -33,6 +34,7 @@ extern uint8_t  g_usb_rx_buf[64];
 #define BATT_BYTE  g_batt_byte
 #define IMU_PTR    ((const volatile uint8_t *)g_imu_bytes)
 #define RX_BTN     g_rx_btn
+#define NVM_MODE   g_nvm_mode
 #define HK_COMBO   g_hk_combo
 #define HK_COUNT   g_hk_count
 #define RMB_TICKS  g_rmb_ticks
@@ -43,6 +45,7 @@ extern uint8_t  g_usb_rx_buf[64];
 #define SEC_HOTKEY
 #define SEC_OUT
 #define SEC_LINK
+#define SEC_BOOT
 
 void orig_pack(uint32_t btn, uint32_t sticks, uint32_t trig, uint8_t *dst);
 void usb_send(uint32_t usb_id, uint8_t *buf, uint32_t len);
@@ -50,6 +53,7 @@ void post_key(uint32_t ev);
 void nvm_save(uint32_t mode);
 void set_rumble(uint32_t left, uint32_t right);
 void orig_vendor_out(uint8_t *payload, uint32_t len);
+void orig_boot_led(uint32_t arg);
 
 /* Simulated USB TX / Timer0 / IRQ state */
 extern uint32_t g_ep_busy_mask;
@@ -83,6 +87,7 @@ void dinput_send_hook(uint32_t usb_id, uint8_t *buf, uint32_t len);
 void hotkey_hook(uint32_t ev);
 void dinput_out_hook(uint8_t *payload, uint32_t len);
 void link_event_hook(uint32_t ev);
+void boot_mode_hook(uint32_t arg);
 void fix_usb_g_intr_write(uint32_t id, uint32_t ep, const uint8_t *buf, uint32_t len);
 
 #endif

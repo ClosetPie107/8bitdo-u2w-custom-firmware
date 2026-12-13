@@ -23,3 +23,6 @@
 
 .section .hook_link_ev, "ax"
     call link_event_hook
+
+.section .hook_boot_mode, "ax"
+    call boot_mode_hook
