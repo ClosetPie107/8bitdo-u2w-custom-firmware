@@ -94,6 +94,7 @@ extern uint8_t stock_get_battery_pct(void);
 extern volatile uint8_t stock_battery_level;
 extern void stock_start_pairing(void);
 extern int  stock_input_report(void);
+extern uint8_t stock_ll_tx_fifo_num(void);
 extern void stock_ble_app_loop(void);
 extern void stock_24g_init(void);
 extern void stock_usb_init(void);
@@ -137,6 +138,8 @@ extern const uint8_t elite_scan_rsp[28];
 #define REG_LL_ENC_STATE (*(volatile uint8_t  *)0x00844c3du)
 #define REG_APP_CONNECTED (*(volatile uint32_t *)0x0084445cu)
 #define REG_24G_MODE     (*(volatile uint8_t  *)0x0084615du)
+#define USB_REGS         ((volatile uint8_t   *)0x00846518u)
+/* USB_REGS[1] = 0x846519 (state), USB_REGS[3] = 0x84651b (dinput), USB_REGS[12] = 0x846524 (active) */
 
 #define REG8(a)           (*(volatile uint8_t  *)(a))
 #define REG16(a)          (*(volatile uint16_t *)(a))
@@ -470,13 +473,23 @@ uint8_t s2_refresh_stock_battery_level(void) {
 }
 
 int s2_input_report_hook(void) {
-#ifdef SW1_MODE
-    return S2_STOCK_BT ? stock_input_report() : sw1_send_input_report();
-#else
-#ifndef S2_BOND_DIAGNOSTICS
+#if !defined(SW1_MODE) && !defined(S2_BOND_DIAGNOSTICS)
     if (SW1_USB_ACTIVE()) return 0; /* wired Pro 2: Report 0x09 is paced by s2_usb_poll */
 #endif
-    return S2_STOCK_BT ? stock_input_report() : s2_send_input_report();
+    if (S2_STOCK_BT) {
+        /* Cap LL TX FIFO backlog (> 1 pending) without blocking the 1 unACKed
+         * in-flight packet awaiting host NESN ACK on the next BLE event. */
+#ifndef S2_BOND_DIAGNOSTICS
+        if (USB_REGS[12] == 0u && stock_ll_tx_fifo_num() > 1u) return 1;
+#else
+        if (stock_ll_tx_fifo_num() > 1u) return 1;
+#endif
+        return stock_input_report();
+    }
+#ifdef SW1_MODE
+    return sw1_send_input_report();
+#else
+    return s2_send_input_report();
 #endif
 }
 
@@ -540,8 +553,6 @@ void s2_24g_init_hook(void) {
 /* Wired USB D-Input (2dc8:6012) hooks.
  * Hold B while plugging in USB (cold boot or hot-plug) to enumerate as 34-byte
  * D-Input + 6-axis gyro + rumble; latch clears automatically on USB detach. */
-#define USB_REGS     ((volatile uint8_t *)0x00846518u)
-/* USB_REGS[1] = 0x846519 (state), USB_REGS[3] = 0x84651b (dinput), USB_REGS[12] = 0x846524 (active) */
 
 #ifdef SW1_MODE
 #define S2_WIRED_BEGIN() sw1_usb_begin()
