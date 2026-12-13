@@ -16,22 +16,25 @@ Unofficial open-source Yichip `YC3121-L` (ARM Cortex-M0) firmware patch for the 
   - **`--xbox one-s` (default, broadest compatibility): Xbox One S (`045e:02fd`).** Genuine Xbox One S fw 4.8+ Bluetooth Classic HID descriptor (16-byte input report, `X`/`Y`/`Z`/`Rz` sticks, 10-bit `Brake`/`Accelerator` triggers, hat, sparse 15-button layout + `AC Back`, and Report 2 `AC Home` Guide). Verified on **Windows** (native XInput), **Linux / Steam Input**, and **iPadOS 15**; uses its own BD_ADDR distinct from `elite` so switching profiles never collides with host caches.
   - **`--xbox elite`: Xbox Elite Series 2 (`045e:0b05`).** Full 39-byte SDL/xpadneo Elite Series 2 Bluetooth input report with the same sticks, triggers, buttons, and Guide plus **all 4 independent extra buttons/paddles** (`P1 = R4`, `P2 = PR`, `P3 = L4`, `P4 = PL`, exposed both as Consumer Assign Selection for SDL/Steam/xpadneo and as Buttons 21–24 for Linux `hid-generic` / Android). Verified on **Windows** (native XInput), **Linux / Steam Input**, and **Android**.
   - **Rumble** (Report 3 low/high-frequency motor output) and **Windows stability fix** (skips dormant mode 3's `BT_ResetFeatures`/`BT_SetSniff(0, 0)` calls that disabled LMP Sniff and caused Windows to drop the connection after ~10–15 s) in both profiles.
-  - **Own Bluetooth address & pairing slot:** uses a per-profile mode-3 BD_ADDR and the mode-3 pairing slot (`0x0107e054`), so pairing a PC, iPad, or Android device in Xbox mode does **not** overwrite your Switch / Switch 2 pairing in slot 0.
-  - **Pair button support:** holding **Pair** for ~1–2 s while in Xbox mode reboots cleanly into pairing mode to pair with a different host.
-- **Persistent Bluetooth mode memory:**
-  - Remembers the last-used Bluetooth mode (**Switch** or **Xbox**) across controller power-offs, sleep, and firmware flashes — stored in the unused trailing 2 bytes (`0x0107d09e`) of the stock 160-byte user-settings struct (`0x0107d000`) and flushed only when switching modes via stock's own settings saver (`0x01030f70`). Zero flash writes on normal power-on or reconnect.
+  - **Own Bluetooth address & pairing slot:** each Bluetooth slot has its own isolated BD_ADDR and 28-byte pairing record in `0x0107e000` (with Switch 2 BLE wake gated strictly to flash slot `0` / `Right`), so pairing PCs, iPads, or Android devices in other slots never overwrites or interferes with your Switch / Switch 2 pairing.
+  - **Pair button support:** holding **Pair** for ~1–2 s in any slot (Switch or Xbox) reboots cleanly into pairing mode for that slot only.
+- **4 Universal Bluetooth Device Slots (saved in flash across power cycles & firmware flashes):**
+  - Each D-pad direction (**Up**, **Down**, **Left**, **Right**) is an independent Bluetooth slot with its own **mode** (**Switch** or **Xbox**), **local BD_ADDR**, and **pairing record** in `0x0107e000` (`Up` → slot 1, `Down` → slot 2, `Left` → slot 3, `Right` → slot 0; the shared 5-entry link-key cache at `0x0107f000` holds all 4 slots without eviction).
+  - **Factory defaults:** `Up` = **Switch** (e.g., PC / Steam gyro), `Down` = **Xbox**, `Left` = **Xbox** (preserves prior Xbox slot/MAC), `Right` = **Switch** (preserves prior Switch / Switch 2 slot/MAC and Switch 2 wake).
+  - Active slot, per-slot mode table, and last-used slot of the opposite mode are stored in the unused trailing 2 bytes (`0x0107d09e`) of stock's 160-byte user-settings struct (`0x0107d000`) and flushed via stock's own settings saver (`0x01030f70`) only when switching or reassigning a slot. Zero flash writes on normal power-on or reconnect.
 - **Stock Switch / Switch 2 & 2.4G modes unchanged:**
-  - Switch / Switch 2 Bluetooth (including Switch 2 wake when Switch was the last-used BT mode) and the **2.4G** slider position are completely untouched.
+  - Switch / Switch 2 Bluetooth (including Switch 2 wake on the `Right` / slot 0 Switch slot) and the **2.4G** slider position are completely untouched.
 
 ## Usage
 
-With the rear slider in the **Bluetooth** position (from off):
+With the rear slider in the **Bluetooth** position (from off, chords accepted during the first 1.5 s after startup):
 
-- **Wake in last-used Bluetooth mode:** Press **Home** to power on (defaults to **Switch** on first boot; stays in **Xbox** or **Switch** once selected).
-- **Switch to Xbox mode (`one-s` or `elite`):** Hold **X** (without **Y**) while powering on with **Home** (any **X** press without **Y** during the first 1.5 s after startup switches to Xbox and saves it).
-  - First time (or to pair a new host): hold **Pair** for ~1–2 s while in Xbox mode, then pair **`Xbox Wireless Controller`** (`045e:02fd` or `045e:0b05`) on your PC, iPad, or Android device. *(Note: enabling the Pair button in mode 3 replaces the stock mode-1 Pair gate, which is unused by the U2BT slider.)*
-  - Subsequent sessions: just press **Home** to power on and automatically reconnect to the last paired Xbox host.
-- **Switch back to Switch / Switch 2 mode:** Hold **Y** (without **X**) while powering on with **Home** (during the first 1.5 s after startup). This switches back to Switch mode and saves it, restoring plain-**Home** Switch / Switch 2 wake.
+- **`Home`** → Reconnect to the **last-used** slot (defaults to **`Right` / Switch** on first boot, or **`Left` / Xbox** if upgrading from an earlier build last used in Xbox mode).
+- **`Home + Up / Down / Left / Right`** → **Recall** that slot in whatever mode is saved to it (`Up` = Switch, `Down` = Xbox, `Left` = Xbox, `Right` = Switch by default).
+- **`Home + D-pad + X`** → **Assign** that slot to **Xbox** (`one-s` or `elite`). If the slot was previously Switch, its old pairing is cleared and it switches to its Xbox BD_ADDR so you can hold **Pair** cleanly.
+- **`Home + D-pad + Y`** → **Assign** that slot to **Switch**. If the slot was previously Xbox, its old pairing is cleared and it switches to its Switch BD_ADDR.
+- **`Home + X` / `Home + Y`** (no D-pad) → Jump to the **last-used slot** of that mode (`X` = Xbox, `Y` = Switch; or reassign the current slot if no slot uses that mode).
+- **Pairing a slot:** Switch to the desired slot, hold **Pair** for ~1–2 s, and pair **`Pro Controller`** (Switch slots) or **`Xbox Wireless Controller`** (Xbox slots) on your host. *(Note: Switch 2 sleep-wake is tied to the `Right` slot — flash slot 0 — so keep your Switch 2 console on `Right` and use `Up` for a PC/Steam Switch Pro pairing.)*
 
 ### Host Compatibility
 
@@ -94,6 +97,9 @@ python3 tools/u2bt_ctrl_flash.py --fetch --restore --execute
 Requires `arm-none-eabi-gcc` / `arm-none-eabi-ld` / `arm-none-eabi-objcopy` / `arm-none-eabi-nm` on `PATH`:
 
 ```bash
+# Run host unit tests for the 4-slot state machine & BD_ADDR salting:
+cc -std=gnu99 -Wall -Wextra -Werror patches/u2bt_controller/test_u2bt_slots.c -o /tmp/test_u2bt_slots && /tmp/test_u2bt_slots
+
 # Compile patches/u2bt_controller/, regenerate dist/u2bt-controller-v2.01-elite.patch.json,
 # and verify byte-identical JSON patch round-trip:
 python3 patches/u2bt_controller/build.py \
